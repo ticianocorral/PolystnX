@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "polystnx-app"
-version = "1.4.1-beta"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "polystnx-domain"
-version = "1.4.1-beta"
+version = "3.0.0"
 dependencies = [
  "chd",
  "crc32fast",
@@ -1217,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "polystnx-emulation"
-version = "1.4.1-beta"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "libloading",
@@ -1227,14 +1227,14 @@ dependencies = [
 
 [[package]]
 name = "polystnx-ntsc"
-version = "1.4.1-beta"
+version = "3.0.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "polystnx-platform"
-version = "1.4.1-beta"
+version = "3.0.0"
 dependencies = [
  "fontdue",
  "log",

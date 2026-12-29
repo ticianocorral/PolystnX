@@ -6,8 +6,11 @@ inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
 
 ## [Não lançado]
 
+## [3.0.0] - 2026-12-28
+
 A sala inteira redesenhada, no estilo do SixteeN, e o fim do
-RetroAchievements.
+RetroAchievements. A versão pula da 1.4 para a 3.0 para acompanhar a do
+SixteeN.
 
 ### Mudado
 - **Tudo dentro da TV**: a estante, as configurações, o caderno, os memory
