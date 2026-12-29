@@ -19,9 +19,19 @@ const IMAGE_EXTS: [&str; 3] = ["png", "jpg", "jpeg"];
 const ART: [&str; 4] = ["cover", "disc", "logo", "backcover"];
 
 /// `(arquivo .poly, asset)` quando `path` aponta para dentro de um `.poly`.
-fn split(path: &Path) -> Option<(&Path, &str)> {
-    let file = path.parent()?;
-    (is_poly(file) && file.is_file()).then_some((file, path.file_name()?.to_str()?))
+/// O asset pode estar numa pasta (`manual/001.jpg`).
+pub(crate) fn split(path: &Path) -> Option<(PathBuf, String)> {
+    let file = path
+        .ancestors()
+        .skip(1)
+        .find(|p| is_poly(p) && p.is_file())?;
+    let parts: Vec<&str> = path
+        .strip_prefix(file)
+        .ok()?
+        .iter()
+        .map(|c| c.to_str())
+        .collect::<Option<_>>()?;
+    Some((file.to_path_buf(), parts.join("/")))
 }
 
 /// `fs::read` que também lê de dentro de um `.poly`.
@@ -29,9 +39,23 @@ pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
     let Some((file, name)) = split(path) else {
         return fs::read(path);
     };
-    let p = Poly::open(file).map_err(std::io::Error::other)?;
-    let e = p.asset(name).ok_or(std::io::ErrorKind::NotFound)?;
+    let p = Poly::open(&file).map_err(std::io::Error::other)?;
+    let e = p.asset(&name).ok_or(std::io::ErrorKind::NotFound)?;
     p.read(e).map_err(std::io::Error::other)
+}
+
+/// As imagens da pasta `dir` de dentro de `file`, como caminhos virtuais.
+pub(crate) fn pages(file: &Path, dir: &str) -> Vec<PathBuf> {
+    let Ok(p) = Poly::open(file) else {
+        return Vec::new();
+    };
+    p.entries()
+        .iter()
+        .filter(|e| p.asset(&e.name).is_some())
+        .filter(|e| e.name.strip_prefix(dir).is_some_and(|n| n.starts_with('/')))
+        .filter(|e| crate::manual::is_page_name(&e.name))
+        .map(|e| file.join(&e.name))
+        .collect()
 }
 
 /// O asset `<stem>.<uma das exts>` do jogo `rom`, como caminho virtual.
@@ -160,10 +184,16 @@ pub fn pack(assets: &Path, rom: &Path, title: Option<&str>, dest: &Path) -> Resu
             crate::shelf::find_local_art(&assets.join(kind), &rom_str, Some(&title)),
         )?;
     }
-    add(
-        "manual",
-        crate::shelf::find_local_manual(&assets.join("manual"), &rom_str),
-    )?;
+    match crate::shelf::find_local_manual(&assets.join("manual"), &rom_str) {
+        Some(dir) if dir.is_dir() => {
+            for page in crate::manual::image_pages(&dir).unwrap_or_default() {
+                let name = page.file_name().unwrap_or_default().to_string_lossy();
+                let bytes = fs::read(&page).with_context(|| format!("lendo {}", page.display()))?;
+                b.asset(&format!("manual/{name}"), bytes)?;
+            }
+        }
+        file => add("manual", file)?,
+    }
     if let Some(i) = &found {
         b.asset(INFOS, serde_json::to_vec_pretty(i)?)?;
     }
@@ -230,6 +260,28 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         fs::canonicalize(d).unwrap()
+    }
+
+    /// Manual em pasta de imagens abre de dentro do `.poly`, na ordem dos
+    /// números.
+    #[test]
+    fn reads_a_manual_made_of_images() {
+        let d = tmp("manual-pasta");
+        let mut b = Builder::from_poly(&Poly::open(game(&d, 1)).unwrap()).unwrap();
+        for (n, w) in [("10.png", 8u32), ("2.png", 4)] {
+            image::RgbaImage::new(w, 2).save(d.join(n)).unwrap();
+            b.asset(&format!("manual/{n}"), fs::read(d.join(n)).unwrap())
+                .unwrap();
+        }
+        let out = d.join("K.poly");
+        b.write(&out).unwrap();
+        let rom = out.to_string_lossy();
+        let found = crate::shelf::find_local_manual(&d.join("nada"), &rom).unwrap();
+        assert_eq!(found, out.join("manual"));
+        assert_eq!(crate::manual::page_count(&found).unwrap(), 2);
+        let page = |n| crate::manual::render_page(&found, n, 100).unwrap().unwrap();
+        assert_eq!((page(1).w, page(2).w), (4, 8));
+        fs::remove_dir_all(&d).unwrap();
     }
 
     fn game(dir: &Path, discs: u8) -> PathBuf {
@@ -332,6 +384,8 @@ mod tests {
         fs::create_dir_all(roms.join("sub")).unwrap();
         fs::create_dir_all(d.join("assets/cover")).unwrap();
         fs::write(d.join("assets/cover/J.png"), b"capa").unwrap();
+        fs::create_dir_all(d.join("assets/manual/J")).unwrap();
+        fs::write(d.join("assets/manual/J/001.jpg"), b"p1").unwrap();
         fs::copy(&src, roms.join("sub/J (Disc 1).chd")).unwrap();
         fs::copy(&src, d.join("J (Disc 2).chd")).unwrap(); // fora de roms/
         let list = "sub/J (Disc 1).chd\n../J (Disc 2).chd\n";
@@ -347,6 +401,7 @@ mod tests {
         let id = DiscId::from_path(&file).unwrap();
         assert_eq!((id.serial, id.discs), (before.serial, 2));
         assert_eq!(read(&art(&file, "cover").unwrap()).unwrap(), b"capa");
+        assert_eq!(read(&file.join("manual/001.jpg")).unwrap(), b"p1");
         // Os de roms/ foram para o backup, na mesma subpasta; o de fora ficou.
         assert!(d.join("backup/roms/J.m3u").is_file());
         assert!(d.join("backup/roms/sub/J (Disc 1).chd").is_file());

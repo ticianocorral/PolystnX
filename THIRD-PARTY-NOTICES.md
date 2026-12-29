@@ -137,9 +137,21 @@ da Nintendo. O console na cena é "inspirado em", não uma réplica (plano §7).
 ## lopdf (crate Rust)
 
 Parser de PDF usado pelo leitor de manuais (`crates/app/src/manual.rs`):
-[lopdf](https://github.com/J-F-Liu/lopdf), licenciado sob **MIT** — o app
-apenas extrai as imagens de páginas embutidas dos PDFs que o próprio
-usuário coloca em `assets/manual/`; nada de PDF é distribuído com o app.
+[lopdf](https://github.com/J-F-Liu/lopdf), licenciado sob **MIT** . Só
+entra quando o pdfium (abaixo) não está disponível: extrai as imagens
+embutidas dos PDFs que o próprio usuário coloca em `assets/manual/`; nenhum
+manual de jogo é distribuído com o app.
+
+## pdfium (biblioteca C++)
+
+Desenha as páginas dos manuais em PDF:
+[pdfium](https://pdfium.googlesource.com/pdfium/) (BSD-3-Clause e
+Apache-2.0), pelo crate
+[pdfium-render](https://github.com/ajrcarey/pdfium-render) (MIT/Apache-2.0).
+O DMG, o AppImage, o Flatpak e o zip do Windows levam o binário pronto de
+[pdfium-binaries](https://github.com/bblanchon/pdfium-binaries), conferido
+por SHA-256 (`packaging/fetch-pdfium.sh`), com a licença em
+`pdfium-LICENSE.txt`.
 
 ## Sons de foley (power/reset — Pixabay; cd_seek — YouTube; beep de boot — Pixabay/Freesound)
 

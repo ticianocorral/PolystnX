@@ -47,9 +47,16 @@ noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = 
 sha2.workspace = true
 hex.workspace = true
 toml = "0.8"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 lopdf = "0.42"
+# `pdfium_7881` é a versão da biblioteca que packaging/fetch-pdfium.sh baixa:
+# as duas mudam juntas, senão falta função nela e o app não a carrega.
+pdfium-render = { version = "0.9.4", default-features = false, features = [
+    "image_latest",
+    "pdfium_7881",
+    "thread_safe",
+] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(windows)'.build-dependencies]

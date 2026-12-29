@@ -172,10 +172,14 @@ pub(crate) fn manual_page_id(sha1: &str, page: usize) -> u64 {
         | (1 << 62)
 }
 
-/// O PDF do manual da ROM em `dir` (`assets/manual/<nome da rom>.pdf`),
+/// O manual da ROM em `dir` (`assets/manual/<nome da rom>.pdf`, pasta ou imagem),
 /// com o mesmo casamento por nome/variantes da arte local.
 pub(crate) fn find_local_manual(dir: &Path, rom_path: &str) -> Option<PathBuf> {
-    if let Some(inside) = crate::poly::asset(Path::new(rom_path), "manual", &["pdf"]) {
+    let rom = Path::new(rom_path);
+    if !crate::poly::pages(rom, "manual").is_empty() {
+        return Some(rom.join("manual"));
+    }
+    if let Some(inside) = crate::poly::asset(rom, "manual", &MANUAL_EXTS) {
         return Some(inside);
     }
     let stem = Path::new(rom_path).file_stem()?.to_str()?;
@@ -190,13 +194,25 @@ pub(crate) fn find_local_manual(dir: &Path, rom_path: &str) -> Option<PathBuf> {
             None => break,
         }
     }
-    for cand in candidates {
-        let p = dir.join(format!("{cand}.pdf"));
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    candidates
+        .into_iter()
+        .find_map(|cand| manual_in(dir, &cand))
+}
+
+const MANUAL_EXTS: [&str; 5] = ["pdf", "jpg", "jpeg", "png", "bmp"];
+
+/// O manual chamado `name` em `dir`: `<name>.pdf`, a pasta `<name>/` com as
+/// páginas em imagem, ou uma imagem só `<name>.jpg`.
+fn manual_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    let file = |ext: &str| Some(dir.join(format!("{name}.{ext}"))).filter(|p| p.is_file());
+    let folder = || {
+        let p = dir.join(name);
+        let pages = p.is_dir().then(|| crate::manual::image_pages(&p))??;
+        (!pages.is_empty()).then_some(p)
+    };
+    file("pdf")
+        .or_else(folder)
+        .or_else(|| MANUAL_EXTS[1..].iter().find_map(|ext| file(ext)))
 }
 
 /// Os botões do leitor de manual, no vidro: anterior, próxima e voltar.
@@ -1952,6 +1968,23 @@ pub(crate) fn decode_art_scaled(path: &Path, max: u32) -> Result<(u32, u32, Vec<
 #[cfg(test)]
 mod tests {
     use super::find_local_art;
+
+    #[test]
+    fn find_local_manual_accepts_image_folder_and_falls_back_on_name() {
+        let root =
+            std::env::temp_dir().join(format!("polystnx-shelf-manual-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Game (USA)")).unwrap();
+        std::fs::write(root.join("Game (USA)/001.jpg"), b"x").unwrap();
+        std::fs::write(root.join("Solo.png"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("Vazia")).unwrap();
+        let g = super::find_local_manual(&root, "/roms/Game (USA) (Rev 1).chd").unwrap();
+        assert!(g.ends_with("Game (USA)"));
+        let s = super::find_local_manual(&root, "Solo.chd").unwrap();
+        assert!(s.ends_with("Solo.png"));
+        assert!(super::find_local_manual(&root, "Vazia.chd").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn finds_art_for_variant_roms_via_the_base_name() {

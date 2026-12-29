@@ -8,6 +8,7 @@
 #   1. cargo build --release --bin polystnx --features polystnx-platform/vendored-sdl
 #      (em Linux, com o target x86_64)
 #   2. copie o binário para packaging/flatpak/polystnx-bin
+#      e rode packaging/fetch-pdfium.sh linux-x64 packaging/flatpak
 #   3. flatpak-builder --force-clean --repo=repo flatpak-build dev.ticianocorral.PolystnX.yml
 #   4. flatpak build-bundle repo PolystnX.flatpak dev.ticianocorral.PolystnX
 app-id: dev.ticianocorral.PolystnX
@@ -40,11 +41,18 @@ modules:
       # O ícone instalado no hicolor TEM que bater com o Icon= do desktop
       # file ("polystnx") — é o nome que o appstreamcli procura.
       - install -Dm755 polystnx-bin /app/bin/polystnx
+      # Ao lado do binário: é onde o leitor de manuais procura o pdfium.
+      - install -Dm755 libpdfium.so /app/bin/libpdfium.so
+      - install -Dm644 pdfium-LICENSE.txt /app/share/licenses/dev.ticianocorral.PolystnX/pdfium-LICENSE.txt
       - install -Dm644 polystnx.png /app/share/icons/hicolor/128x128/apps/polystnx.png
       - install -Dm644 dev.ticianocorral.PolystnX.metainfo.xml /app/share/metainfo/dev.ticianocorral.PolystnX.metainfo.xml
     sources:
       - type: file
         path: polystnx-bin
+      - type: file
+        path: libpdfium.so
+      - type: file
+        path: pdfium-LICENSE.txt
       - type: file
         path: dev.ticianocorral.PolystnX.desktop
       - type: file

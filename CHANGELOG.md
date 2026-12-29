@@ -52,6 +52,10 @@ RetroAchievements.
 - **Sugestão da noite**: um botão no alto da estante sorteia um jogo, com
   preferência pelos nunca jogados e pelos parados há mais tempo. Liga em
   Configurações > Estante (`night_pick`).
+- **Manuais como no SixteeN**: o PDF é desenhado pelo pdfium, que vai junto
+  no app, então abrem também os escaneados em JPEG 2000/JBIG2 e os de texto.
+  O manual também pode ser uma pasta com uma imagem por página
+  (`assets/manual/<jogo>/001.jpg`) ou uma imagem só, e entra no `.poly`.
 - **Tela de controles**: o controle do PlayStation desenhado na TV, com a tecla
   ou o botão de cada comando. Configura tudo em sequência, testa ao vivo e
   volta ao padrão. L2 e R2 agora podem ser os gatilhos do controle.
