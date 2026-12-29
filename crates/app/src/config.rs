@@ -39,7 +39,7 @@ pub enum ShelfTheme {
     /// montantes e neon azul nas prateleiras.
     Arcade,
     /// O tema só do PolyStnX: prateleiras no plástico cinza do console e o
-    /// fundo de polígonos com o dithering do PlayStation. É o padrão.
+    /// fundo azul com esferas da BIOS do PlayStation. É o padrão.
     #[default]
     Ps1,
 }

@@ -76,18 +76,6 @@ pub fn paint(layout: &Layout, theme: ShelfTheme, k: f32) -> (u32, u32, Vec<u8>) 
         ShelfTheme::HiFi | ShelfTheme::Memphis | ShelfTheme::Arcade | ShelfTheme::Ps1 => {
             let look = CaseLook::of(theme);
             draw_case(&mut r, scr_w, scr_h, top, &look);
-            if theme == ShelfTheme::Ps1 {
-                let mut from = top + 14;
-                for (bay, y) in boards.clone().enumerate() {
-                    draw_symbols(
-                        &mut r,
-                        (MARGIN, MARGIN + board_w as i32),
-                        (from, y - 14),
-                        bay,
-                    );
-                    from = y + 20;
-                }
-            }
             for y in boards {
                 draw_case_shelf(&mut r, MARGIN, board_w, y, 14, &look);
             }
@@ -313,9 +301,8 @@ enum Wallpaper {
     /// O carpete preto de fliperama, com o desenho fluorescente de planetas,
     /// estrelas e raios brilhando na luz negra.
     Cosmic,
-    /// Polígonos chapados em azul-violeta, com o dithering do PlayStation, e
-    /// os símbolos do controle espalhados.
-    Polygons,
+    /// A tela inicial da BIOS do PlayStation: o clarão azul e as esferas.
+    Bios,
 }
 
 #[derive(Clone, Copy)]
@@ -354,8 +341,8 @@ impl CaseLook {
                 shelf: Shelf::Neon((60, 230, 255)),
             },
             ShelfTheme::Ps1 => CaseLook {
-                wall: (22, 22, 48),
-                pattern: Wallpaper::Polygons,
+                wall: (0, 0, 24),
+                pattern: Wallpaper::Bios,
                 post: (158, 155, 148),
                 post_hi: (204, 201, 194),
                 post_lo: (84, 82, 78),
@@ -387,97 +374,43 @@ fn hash32(mut x: u32) -> u32 {
     x ^ (x >> 16)
 }
 
-/// O fundo do tema do PS1, em pixels grandes: triângulos de tom chapado num
-/// degradê com poucos degraus, misturados pela matriz de dithering 4×4.
-fn draw_polygons(d: &mut Raster, (x0, x1): (i32, i32), (top, bottom): (i32, i32)) {
+/// O fundo do tema do PS1: o da tela inicial da BIOS, em pixels grandes. Um
+/// clarão azul no meio da parede, que apaga em anéis até o quase preto, e as
+/// esferas boiando aos pares.
+fn draw_bios(d: &mut Raster, (x0, x1): (i32, i32), (top, bottom): (i32, i32)) {
     const DOT: i32 = 2;
-    const CELL: i32 = 84;
-    const BAYER: [[i32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-    const TONES: [(u8, u8, u8); 6] = [
-        (12, 12, 26),
-        (18, 18, 40),
-        (25, 25, 56),
-        (33, 32, 72),
-        (43, 40, 90),
-        (54, 49, 108),
+    const DARK: [f32; 3] = [0.0, 0.0, 28.0];
+    const GLOW: [f32; 3] = [116.0, 116.0, 236.0];
+    /// Centro (fração da parede) e raio (fração da largura), de trás para a
+    /// frente.
+    const SPHERES: [(f32, f32, f32); 7] = [
+        (0.235, 0.12, 0.078),
+        (0.325, 0.22, 0.058),
+        (0.745, 0.42, 0.066),
+        (0.265, 0.60, 0.050),
+        (0.480, 0.80, 0.044),
+        (0.565, 0.88, 0.088),
+        (0.900, 0.74, 0.072),
     ];
-    let span = (bottom - top).max(1);
-    for row in 0..(span + DOT - 1) / DOT {
-        for col in 0..(x1 - x0 + DOT - 1) / DOT {
-            let (x, y) = (col * DOT, row * DOT);
-            // Cada célula é um quadrado cortado na diagonal, para um lado ou
-            // para o outro, como a malha de um cenário.
-            let (cx, cy) = (x / CELL, y / CELL);
-            let (fx, fy) = (x % CELL, y % CELL);
-            let cell = hash32((cy * 64 + cx) as u32 + 5);
-            let half = if cell & 1 == 0 {
-                fx > fy
-            } else {
-                fx + fy > CELL
-            };
-            let facet = (hash32(cell ^ half as u32) % 32) as i32;
-            // Em 1/16 de tom: a luz vem do alto, e cada face tem a sua.
-            let v = 40 - 28 * y / span + facet;
-            let tone = (v + BAYER[(row % 4) as usize][(col % 4) as usize]) / 16;
-            let c = TONES[tone.clamp(0, TONES.len() as i32 - 1) as usize];
-            let w = DOT.min(x1 - x0 - x) as u32;
-            d.fill(x0 + x, top + y, w, DOT as u32, (c.0, c.1, c.2, 255));
-        }
-    }
-}
-
-/// Os símbolos do controle na parede do vão `bay` (de cima a baixo), inteiros
-/// entre as prateleiras e abafados para as capas mandarem.
-fn draw_symbols(d: &mut Raster, (x0, x1): (i32, i32), (top, bottom): (i32, i32), bay: usize) {
-    const DOT: i32 = 2;
-    const SIZE: i32 = 9 * DOT;
-    const STEP: i32 = 62;
-    // Triângulo, círculo, xis e quadrado: 9×9, um bit por pixel.
-    const SYMBOLS: [([u16; 9], (u8, u8, u8)); 4] = [
-        (
-            [
-                0x010, 0x028, 0x028, 0x044, 0x044, 0x082, 0x082, 0x101, 0x1ff,
-            ],
-            (70, 200, 160),
-        ),
-        (
-            [
-                0x038, 0x0c6, 0x082, 0x101, 0x101, 0x101, 0x082, 0x0c6, 0x038,
-            ],
-            (230, 84, 84),
-        ),
-        (
-            [
-                0x101, 0x082, 0x044, 0x028, 0x010, 0x028, 0x044, 0x082, 0x101,
-            ],
-            (110, 150, 235),
-        ),
-        (
-            [
-                0x1ff, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x1ff,
-            ],
-            (222, 130, 190),
-        ),
-    ];
-    let rows = ((bottom - top) / STEP).max(1);
-    let row_h = (bottom - top) / rows;
-    if row_h < SIZE {
-        return;
-    }
-    for row in 0..rows {
-        for (col, cx) in (x0 + 12..x1 - 40).step_by(STEP as usize).enumerate() {
-            let line = bay * 5 + row as usize;
-            let h = hash32((line * 97 + col) as u32 + 31);
-            let (bits, c) = SYMBOLS[(col + line * 3) % 4];
-            let x = cx + (h % 20) as i32;
-            let slack = (row_h - SIZE + 1) as u32;
-            let y = top + row * row_h + ((h >> 8) % slack) as i32;
-            for (dy, line) in bits.into_iter().enumerate() {
-                for dx in (0..9).filter(|dx| line >> dx & 1 == 1) {
-                    let at = (x + dx * DOT, y + dy as i32 * DOT);
-                    d.fill(at.0, at.1, DOT as u32, DOT as u32, (c.0, c.1, c.2, 95));
-                }
-            }
+    let (w, h) = ((x1 - x0).max(1), (bottom - top).max(1));
+    let (wf, hf) = (w as f32, h as f32);
+    for y in (0..h).step_by(DOT as usize) {
+        for x in (0..w).step_by(DOT as usize) {
+            let (fx, fy) = (x as f32, y as f32);
+            // A luz de cada esfera vem do alto, à esquerda.
+            let sphere = SPHERES.iter().rev().find_map(|&(cx, cy, r)| {
+                let r = r * wf;
+                let (dx, dy) = (fx - cx * wf, fy - cy * hf);
+                (dx.hypot(dy) <= r).then(|| 1.0 - (dx + r * 0.2).hypot(dy + r * 0.2) / (r * 1.2))
+            });
+            let light = sphere
+                .unwrap_or_else(|| 1.0 - (fx - wf / 2.0).hypot(fy - hf / 2.0) / (wf * 0.47))
+                .clamp(0.0, 1.0);
+            // Cinco bits por canal, como no console: é o que faz os anéis.
+            let tone = |i: usize| (DARK[i] + (GLOW[i] - DARK[i]) * light) as u8 & 0xf8;
+            let c = (tone(0), tone(1), tone(2), 255);
+            let (dw, dh) = (DOT.min(w - x) as u32, DOT.min(h - y) as u32);
+            d.fill(x0 + x, top + y, dw, dh, c);
         }
     }
 }
@@ -498,7 +431,7 @@ fn draw_case(d: &mut Raster, scr_w: u32, scr_h: u32, top: i32, look: &CaseLook) 
     d.fill(ix, top, inner_w, inner_h, (w.0, w.1, w.2, 255));
 
     match look.pattern {
-        Wallpaper::Polygons => draw_polygons(d, (ix, ix1), (top, bottom)),
+        Wallpaper::Bios => draw_bios(d, (ix, ix1), (top, bottom)),
         Wallpaper::Ash => {
             // Veio fino e reto, de tons quase iguais — o laminado do rack.
             let mut gx = ix;
