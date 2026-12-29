@@ -1,9 +1,9 @@
 //! Cheater Fish: o acessório de cheats antes do jogo, no estilo dos
 //! cartuchos de trapaça dos anos 90 (GameShark e companhia). Ao ligar o
-//! console com um disco que tem cheats, ele roda ANTES do jogo: uma tela de
-//! carregamento com o peixe de óculos e, direto, a lista dos cheats
-//! disponíveis para aquele jogo — liga/desliga cada um e escolhe "Start
-//! Game". O que ficou ligado é aplicado ao núcleo pelo chamador.
+//! console, ele roda ANTES do jogo: uma tela de carregamento com o peixe de
+//! óculos e, direto, a lista dos cheats disponíveis para aquele jogo —
+//! liga/desliga cada um e escolhe "Start Game". O que ficou ligado é aplicado
+//! ao núcleo pelo chamador. Sem cheats para o jogo, a lista dá lugar a um aviso.
 //!
 //! É só interface: o peixe não é um programa emulado (o disco do PS1 não
 //! tem um "cartucho de trapaça" para rodar antes). Mas as telas são
@@ -380,6 +380,19 @@ pub fn render_list(
             g.text(ix + 26, y + 1, Font::List, fg, &name);
         }
         layout.rows.push((idx, ix, y, iw, row_h));
+    }
+    // Jogo sem cheats na base: a tela abre mesmo assim e avisa, em vez de
+    // pular direto para o jogo sem explicação.
+    if defs.is_empty() {
+        let ey = list_top + 2 * (row_h + gap) + 12;
+        g.text_center(w / 2, ey, Font::List, SILVER_HI, "No Cheat Codes Available");
+        g.text_center(
+            w / 2,
+            ey + 24,
+            Font::Small,
+            INFO_TEXT,
+            "for this game in the database.",
+        );
     }
     // A barra de rolagem.
     let sbx = px + pw - 18;

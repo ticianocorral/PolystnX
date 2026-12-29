@@ -20,6 +20,8 @@ inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
   mais para a tela inicial.
 - **Manual do console com letra grande**: as páginas agora são deitadas, na
   proporção da TV, com a fonte do app e um índice com o número das páginas.
+- Jogo sem cheats na base: o Cheater Fish abre mesmo assim e avisa "No Cheat
+  Codes Available". Antes, o jogo começava direto, sem explicação.
 
 ### Corrigido
 - Logos escuras ganham um contorno claro e não somem mais no fundo do painel,

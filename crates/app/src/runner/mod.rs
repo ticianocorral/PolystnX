@@ -1803,7 +1803,7 @@ pub fn run_game(
                         // GameShark) vem ANTES de o jogo começar — é o único
                         // lugar onde se escolhe cheats.
                         {
-                            if cfg.cheater_fish && !cheat_defs.is_empty() {
+                            if cfg.cheater_fish {
                                 match crate::cheater_fish::run(
                                     plat,
                                     cab,
@@ -1845,7 +1845,10 @@ pub fn run_game(
                                                 code: def.code.to_string(),
                                             });
                                         }
-                                        save_cheat_state(&cheat_path, &cheat_state);
+                                        // Sem cheats não há escolha a guardar.
+                                        if !cheat_defs.is_empty() {
+                                            save_cheat_state(&cheat_path, &cheat_state);
+                                        }
                                         cab.set_cheats(&cheat_rows(&cheat_defs, &cheat_state));
                                     }
                                 }
