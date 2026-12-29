@@ -4,6 +4,7 @@
 mod audio;
 mod cabinet;
 mod input;
+mod padnav;
 pub mod sysinfo;
 pub mod tr;
 
@@ -397,8 +398,8 @@ pub struct Platform {
     pub video_subsystem: sdl3::VideoSubsystem,
     pub audio_subsystem: sdl3::AudioSubsystem,
     event_pump: sdl3::EventPump,
-    /// O acorde Select+Start estava apertado no `poll` anterior.
-    chord_down: bool,
+    /// O acorde Select+Start, que abre o Menu do jogo.
+    chord: padnav::Chord,
     /// O último input foi de controle (botão), e não de teclado ou mouse: o
     /// anel de foco só aparece para quem está usando o controle.
     last_input_pad: bool,
@@ -466,6 +467,19 @@ fn pad_held(pad: &Gamepad, input: PadInput) -> bool {
         PadInput::LeftTrigger => pad.axis(Axis::TriggerLeft) >= TRIGGER,
         PadInput::RightTrigger => pad.axis(Axis::TriggerRight) >= TRIGGER,
     }
+}
+
+/// `btn` apertado para os menus: o analógico esquerdo também vale como as
+/// setas do direcional.
+fn menu_held(pad: &Gamepad, btn: PadBtn) -> bool {
+    let (axis, sign) = match btn {
+        PadBtn::DPadLeft => (Axis::LeftX, -1),
+        PadBtn::DPadRight => (Axis::LeftX, 1),
+        PadBtn::DPadUp => (Axis::LeftY, -1),
+        PadBtn::DPadDown => (Axis::LeftY, 1),
+        _ => return pad.button(btn),
+    };
+    pad.button(btn) || padnav::stick_points(pad.axis(axis), sign)
 }
 
 const MENU_PAD_MAP: [(PadBtn, MenuNav); 12] = [
@@ -602,7 +616,7 @@ impl Platform {
             video_subsystem,
             audio_subsystem,
             event_pump,
-            chord_down: false,
+            chord: padnav::Chord::default(),
             last_input_pad: false,
             game_engaged: None,
             game_order: Vec::new(),
@@ -824,7 +838,7 @@ impl Platform {
     pub fn prime_menu_edges(&mut self) {
         let pad = self.gamepads.first().map(|(_, p)| p);
         for (i, (btn, _)) in MENU_PAD_MAP.iter().enumerate() {
-            self.menu_prev[i] = pad.is_some_and(|p| p.button(*btn));
+            self.menu_prev[i] = pad.is_some_and(|p| menu_held(p, *btn));
         }
     }
 
@@ -835,7 +849,7 @@ impl Platform {
         let pad = self.gamepads.first().map(|(_, p)| p);
         let mut out = Vec::new();
         for (i, (btn, nav)) in MENU_PAD_MAP.iter().enumerate() {
-            let down = pad.is_some_and(|p| p.button(*btn));
+            let down = pad.is_some_and(|p| menu_held(p, *btn));
             if down && !self.menu_prev[i] {
                 out.push(*nav);
             }
@@ -844,9 +858,11 @@ impl Platform {
         out
     }
 
-    /// Nenhum botão de menu estava apertado na última leitura.
+    /// Nenhum botão de menu está apertado. O analógico não conta: inclinado
+    /// na volta ao jogo, ele não pode segurar os botões.
     pub fn pad_released(&self) -> bool {
-        !self.menu_prev.iter().any(|&d| d)
+        let pad = self.gamepads.first().map(|(_, p)| p);
+        !pad.is_some_and(|p| MENU_PAD_MAP.iter().any(|(btn, _)| p.button(*btn)))
     }
 
     /// A janela está minimizada/escondida: ninguém vê o que se desenha.
@@ -986,7 +1002,7 @@ impl Platform {
         // Gamepad: rising edges only.
         let pad = self.gamepads.first().map(|(_, pad)| pad);
         for (i, (btn, nav)) in MENU_PAD_MAP.iter().enumerate() {
-            let down = pad.map(|p| p.button(*btn)).unwrap_or(false);
+            let down = pad.is_some_and(|p| menu_held(p, *btn));
             if down && !self.menu_prev[i] {
                 // The pad's Konami steps ride the same buttons the menus use:
                 // the d-pad is inert on the idle screen, but the closing B/A
@@ -1248,17 +1264,21 @@ impl Platform {
         }
         self.refresh_gamepads_if_changed();
         self.sample_gamepads(input);
-        // Acorde Select+Start (qualquer pad): abre/fecha o livro de pausa sem
-        // tocar na tela — o jogo é dono de todos os botões, então o menu só
-        // abre com um acorde. Só a borda de subida conta.
-        let chord = self
-            .gamepads
-            .iter()
-            .any(|(_, p)| p.button(PadBtn::Back) && p.button(PadBtn::Start));
-        if chord && !self.chord_down {
-            out.push(UiEvent::TogglePause);
+        // Select+Start segurados no mesmo controle abrem o Menu do jogo. O
+        // jogo não vê os dois botões enquanto o acorde dura.
+        let held = |p: &Gamepad| (p.button(PadBtn::Back), p.button(PadBtn::Start));
+        let pads = || self.gamepads.iter().map(|(_, p)| held(p));
+        let (both, any) = (pads().any(|(a, b)| a && b), pads().any(|(a, b)| a || b));
+        let chord = self.chord.update(both, any, Instant::now());
+        if chord.fire {
+            out.push(UiEvent::OpenGameMenu);
         }
-        self.chord_down = chord;
+        if chord.swallow {
+            for port in 0..MAX_PORTS {
+                input.set_pad(port, PadButton::Select, false);
+                input.set_pad(port, PadButton::Start, false);
+            }
+        }
         out
     }
 

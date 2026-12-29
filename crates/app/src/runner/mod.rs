@@ -28,6 +28,8 @@ pub use self::pace::*;
 mod cheats;
 use self::cheats::*;
 mod notes;
+
+mod game_menu;
 use self::notes::*;
 
 /// How often to flush battery SRAM to disk while playing (frames ≈ 10 s).
@@ -1241,6 +1243,7 @@ pub fn run_game(
     // O Cheater Fish já passou nesta sessão (só roda no primeiro ligar).
     let session_start = Instant::now();
     let mut auto_power_done = false;
+    let mut menu_hint_shown = false;
     let mut powered_elapsed = Duration::ZERO;
     let mut powered_since = powered.then(Instant::now);
     let mut static_level = OFF_STATIC_LEVEL;
@@ -1356,6 +1359,16 @@ pub fn run_game(
                 }
             }
         }};
+    }
+
+    macro_rules! menu_state {
+        () => {
+            game_menu::MenuState {
+                powered,
+                lid_open,
+                analog: analog_on[0],
+            }
+        };
     }
 
     let exit = 'run: loop {
@@ -1664,7 +1677,7 @@ pub fn run_game(
         // Janela minimizada com o jogo correndo: pausa — emular e desenhar o
         // que ninguém vê é bateria jogada fora. Na volta o livro de pausa
         // está esperando, como se o jogador tivesse pausado.
-        let mut events = events;
+        let mut events = std::collections::VecDeque::from(events);
         // O controle nos menus por cima do jogo (que está parado): os botões
         // viram os mesmos eventos dos cliques.
         let nav = plat.pad_nav();
@@ -1684,7 +1697,7 @@ pub fn run_game(
             && session_start.elapsed() > Duration::from_secs(3)
         {
             auto_power_done = true;
-            events.push(UiEvent::Quit);
+            events.push_back(UiEvent::Quit);
         }
         if plat.window_hidden()
             && powered
@@ -1693,10 +1706,35 @@ pub fn run_game(
             && !events.iter().any(|e| matches!(e, UiEvent::TogglePause))
         {
             log::info!("janela escondida: pausando o jogo");
-            events.push(UiEvent::TogglePause);
+            events.push_back(UiEvent::TogglePause);
         }
-        for ev in events {
+        // Sem mouse, o Menu do jogo é o único caminho até o botão de ligar:
+        // com um controle ligado, a dica aparece uma vez por jogo.
+        if !menu_hint_shown
+            && spec.shot.is_none()
+            && !overlay_was_open
+            && session_start.elapsed() > Duration::from_secs(1)
+            && plat.gamepad_count() > 0
+        {
+            menu_hint_shown = true;
+            cab.push_osd(
+                &[
+                    tr!("HOLD SELECT+START", "SEGURE SELECT+START"),
+                    tr!("game menu", "menu do jogo"),
+                ],
+                Duration::from_secs(5),
+            );
+        }
+        while let Some(ev) = events.pop_front() {
             match ev {
+                UiEvent::OpenGameMenu if !paused && modal == Modal::None => {
+                    modal = Modal::GameMenu;
+                    let rows: Vec<_> = game_menu::rows(menu_state!())
+                        .into_iter()
+                        .map(|(label, _)| (label.to_string(), true))
+                        .collect();
+                    cab.set_modal(tr!("Game menu", "Menu do jogo"), &rows);
+                }
                 UiEvent::PanelPinCycle { photo, forward } => {
                     if photo {
                         if let Some(s) =
@@ -2156,6 +2194,17 @@ pub fn run_game(
                             None,
                         );
                     }
+                    Modal::GameMenu => {
+                        modal = Modal::None;
+                        cab.clear_modal();
+                        // O A que escolheu a linha não chega ao jogo.
+                        pad_mute = true;
+                        let row = game_menu::rows(menu_state!()).into_iter().nth(i as usize);
+                        // Rodam já, na ordem, antes do que estava na fila.
+                        for e in row.into_iter().flat_map(|(_, evs)| evs).rev() {
+                            events.push_front(e);
+                        }
+                    }
                     Modal::None => {}
                 },
                 UiEvent::CardNew if modal == Modal::Cards => {
@@ -2401,6 +2450,7 @@ pub fn run_game(
                 // resolved into one of the arms above (or dropped) before
                 // the loop.
                 UiEvent::TogglePause
+                | UiEvent::OpenGameMenu
                 | UiEvent::OpenSaveModal
                 | UiEvent::OpenLoadModal
                 | UiEvent::OpenPrintModal
@@ -2428,6 +2478,13 @@ pub fn run_game(
         }
         if overlay_was_open && !paused && modal == Modal::None {
             pad_mute = true;
+        }
+        // Diálogo aberto pelo controle já nasce com uma linha em destaque.
+        if !matches!(modal, Modal::None | Modal::Cards)
+            && plat.last_input_was_pad()
+            && cab.modal_cursor().is_none()
+        {
+            cab.move_modal_cursor(0, 1);
         }
         pad_mute = pad_mute && !plat.pad_released();
         // The command legend only changes when a "(feito!)" flash starts or

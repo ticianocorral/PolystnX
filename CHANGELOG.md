@@ -11,6 +11,12 @@ inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
   cinza do console, com grelhas e LED, e fundo de polígonos com dithering e os
   símbolos do controle (`shelf_theme = "ps1"`). É o padrão em instalações
   novas; quem já usa o app fica com o tema que está no cfg.
+- **Menu do jogo no controle**: segurar Select+Start por quase um segundo abre,
+  na TV, o que antes só o mouse alcançava: ligar e desligar, salvar e carregar
+  estados, prints, notas, memory cards, ANALOG, tampa, Reset, voltar à estante e
+  sair. Com um controle ligado, uma dica aparece ao entrar no jogo. O toque
+  rápido em Select+Start não abre mais o caderno; ele está no menu.
+- O analógico esquerdo anda nos menus, como o direcional.
 
 ### Mudado
 - **Botão "Jogar"** no painel da estante, logo abaixo da logo. Clicar de novo na

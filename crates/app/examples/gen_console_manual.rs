@@ -503,7 +503,7 @@ fn montar(raiz: &Path, sumario: &[(String, usize)]) -> Manual {
     ]);
     p.subtitulo("A pausa");
     p.paragrafo(
-        "O livro de pausa abre por Select + Start no controle (ou pelo botão da tela). Nele você salva e carrega estados, tira prints e escreve notas. Cada jogo tem as suas 15 páginas de notas e prints; as notas e os prints fixados aparecem no painel, com setas para passar de um para o outro.",
+        "No controle, segure Select + Start por um segundo: o Menu do jogo faz tudo o que o mouse faz no painel e no console, de ligar a salvar estados. Cada jogo tem 15 páginas de notas e prints; os fixados aparecem no painel, com setas.",
     );
     p.paragrafo("Se você minimizar a janela durante o jogo, ele pausa sozinho e espera a volta.");
 
@@ -528,7 +528,7 @@ fn montar(raiz: &Path, sumario: &[(String, usize)]) -> Manual {
     // Cheater Fish.
     p.capitulo("Cheater Fish");
     p.paragrafo(
-        "O Cheater Fish é o acessório de cheats: um peixe de óculos que liga antes do jogo, como os cartuchos de trapaça dos anos 90. Ao ligar o console pela primeira vez com um disco que tem cheats, aparece o carregamento e, direto, a lista dos cheats daquele jogo.",
+        "O Cheater Fish é o acessório de cheats: um peixe de óculos que liga antes do jogo, como os cartuchos de trapaça dos anos 90. Ao ligar o console, aparece o carregamento e, direto, a lista dos cheats daquele jogo, ou um aviso se não houver nenhum.",
     );
     p.figura(
         &shot("peixe-carregando.png"),
@@ -540,7 +540,7 @@ fn montar(raiz: &Path, sumario: &[(String, usize)]) -> Manual {
         "As escolhas ficam guardadas por jogo. Para mudar os cheats, desligue o console e ligue de novo: o Cheater Fish aparece outra vez.",
     ]);
     p.paragrafo(
-        "O Cheater Fish só aparece no primeiro ligar da sessão. Dá para desligá-lo em Configurações > Jogo.",
+        "O Cheater Fish aparece toda vez que você liga o console. Dá para desligá-lo em Configurações > Jogo.",
     );
     p.figura(&shot("peixe-lista.png"), "A lista de cheats do jogo.");
 
@@ -550,9 +550,9 @@ fn montar(raiz: &Path, sumario: &[(String, usize)]) -> Manual {
         "O app foi pensado para jogar só com o controle, inclusive no Steam Deck. O controle é o DualShock: os botões do seu gamepad viram os do PlayStation.",
     );
     p.itens(&[
-        "Menus e estante: o d-pad anda, A confirma, B volta.",
+        "Menus e estante: o d-pad ou o analógico esquerdo anda, A confirma, B volta.",
         "Tela inicial: o d-pad passeia pelos botões do painel e da TV, com um anel no foco. A abre a estante e START abre as configurações.",
-        "Dentro do jogo: o jogo é dono de todos os botões. Select + Start abre e fecha a pausa.",
+        "Dentro do jogo: o jogo é dono de todos os botões. Segure Select + Start para abrir o Menu do jogo; é por ele também que se liga o console.",
         "LB/RB trocam de seção nas Configurações. Para escrever, aparece um teclado na tela.",
         "Teclado e mouse também funcionam; os atalhos de teclado do jogo se mudam em Configurações > Controles.",
     ]);

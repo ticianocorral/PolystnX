@@ -105,6 +105,8 @@ pub enum UiEvent {
     /// replaced "Pausar": clicking it pauses *and* lands straight on the
     /// notebook, one action instead of two).
     TogglePause,
+    /// Select+Start segurados no controle: abre o Menu do jogo.
+    OpenGameMenu,
     /// Open the save-state slot picker — a modal, not an immediate save
     /// (plan revision). The game freezes while it's open, same as the
     /// notebook; picking a slot (`ModalPick`) is what actually saves.

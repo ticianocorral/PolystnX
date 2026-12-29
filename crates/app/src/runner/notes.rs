@@ -79,6 +79,8 @@ pub(super) enum Modal {
     PrintSlot,
     /// A tela dos memory cards (ver `CardsScreen`).
     Cards,
+    /// O Menu do jogo, aberto por Select+Start (ver `game_menu`).
+    GameMenu,
 }
 
 /// One note slot's protection/caption (plan revision) — everything defaults

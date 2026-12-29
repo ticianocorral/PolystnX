@@ -189,6 +189,25 @@ fn main() -> anyhow::Result<()> {
     cab.set_osk(None);
     cab.clear_modal();
 
+    let rows = [
+        "Continuar",
+        "Salvar estado",
+        "Carregar estado",
+        "Tirar print",
+        "Notas",
+        "Memory cards",
+        "Ligar o ANALOG",
+        "Abrir a tampa",
+        "Reset",
+        "Desligar",
+        "Voltar à estante",
+        "Sair do app",
+    ];
+    cab.set_modal("Menu do jogo", &rows.map(|r| (r.to_string(), true)));
+    cab.move_modal_cursor(0, 1);
+    cab.capture_modal_bmp(&at("menu-do-jogo")).map_err(err)?;
+    cab.clear_modal();
+
     let mut view = cards();
     cab.set_cards(view.clone());
     cab.capture_modal_bmp(&at("cards")).map_err(err)?;
