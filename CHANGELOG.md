@@ -52,6 +52,10 @@ RetroAchievements.
 - **Sugestão da noite**: um botão no alto da estante sorteia um jogo, com
   preferência pelos nunca jogados e pelos parados há mais tempo. Liga em
   Configurações > Estante (`night_pick`).
+- **Cheats da região certa**: o Cheater Fish escolhia a lista mais comprida do
+  jogo, que podia ser a alemã num disco americano. Agora
+  segue a região do disco. A base foi atualizada (de 1311 para 1577 jogos) e
+  os acentos quebrados foram corrigidos.
 - **Manuais como no SixteeN**: o PDF é desenhado pelo pdfium, que vai junto
   no app, então abrem também os escaneados em JPEG 2000/JBIG2 e os de texto.
   O manual também pode ser uma pasta com uma imagem por página

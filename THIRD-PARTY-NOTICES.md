@@ -38,11 +38,10 @@ workspace é limpeza futura; enquanto estiver lá, o aviso LGPL fica.
 
 `crates/domain/src/cheats_data.txt` embute a pasta `cht` inteira do
 [`libretro-database`](https://github.com/libretro/libretro-database) pro
-SNES — `github.com/libretro/libretro-database/tree/master/cht/Nintendo%20-%20Super%20Nintendo%20Entertainment%20System`,
-gerado por `scripts/gen_cheats_data.py` (revisão: antes era uma lista
-curada de ~20 jogos escolhidos a dedo; agora é a base toda, ~2400 jogos,
-pra cobrir qualquer ROM que o jogador adicionar, não só as poucas
-testadas na hora). (O plano, §4.4, citava MIT de memória — o `LICENSE` do
+PlayStation — `github.com/libretro/libretro-database/tree/master/cht/Sony%20-%20PlayStation`,
+gerado por `scripts/gen_cheats_data.py` a partir do commit `ebd0536`
+(28/12/2026): ~1600 jogos, com uma lista por região e aparelho.
+(O plano, §4.4, citava MIT de memória — o `LICENSE` do
 repositório é na verdade **CC BY-SA 4.0**; corrigido aqui.)
 
 Diferente da revisão anterior deste arquivo: desta vez tanto o código de

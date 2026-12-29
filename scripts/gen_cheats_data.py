@@ -45,6 +45,22 @@ code_re = re.compile(r'^cheat(\d+)_code\s*=\s*"(.*)"\s*$')
 MAX_CODE_LEN = 96
 
 
+def fix_accents(s: str) -> str:
+    # Algumas listas alemãs passaram uma ou mais vezes por UTF-8 lido como
+    # Latin-1 ("fÃ¼r", "anwÃÂ¤hlen"): desfaz enquanto der.
+    while "Ã" in s or "Â" in s:
+        for enc in ("latin-1", "cp1252"):
+            try:
+                fixed = s.encode(enc).decode("utf-8")
+                break
+            except UnicodeError:
+                continue
+        else:
+            return s
+        s = fixed
+    return s
+
+
 def clean(s: str) -> str:
     # A description occasionally comes HTML-escaped in the source (some
     # entries wrap a quoted phrase as `&quot;...&quot;` instead of a literal
@@ -52,7 +68,7 @@ def clean(s: str) -> str:
     # itself, so a game description would show up as literal "&quot;" on
     # screen otherwise). Unescape first, then keep the data file strictly
     # line-based: no tabs/newlines inside a field.
-    s = html.unescape(s)
+    s = fix_accents(html.unescape(s))
     return s.replace("\t", " ").replace("\n", " ").replace("\r", " ").strip()
 
 
