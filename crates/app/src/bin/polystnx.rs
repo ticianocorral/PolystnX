@@ -1,4 +1,4 @@
-//! The whole thing: idle → selector → game → idle → …, in one process, no
+//! The whole thing: idle → selector → game → selector → …, in one process, no
 //! shell glue, no installation. Portable: `roms/`, `core/`, `assets/`,
 //! `saves/`, `notes/` and a `config/` folder (polystnx.cfg, nointro.dat,
 //! library.json, hashcache.json) all live in one root (see
@@ -6,12 +6,12 @@
 //! `~/Library/Application Support/PolystnX` on macOS — drop ROMs in `roms/` and go.
 //!
 //! The idle screen (TV off, "Estante de games"/"Configurações" in place of
-//! the logo) is the app's home: it's what you see at startup, after backing
-//! out of the shelf, and after ejecting a game — only closing the window
-//! ends the app. Nothing here uses the keyboard (plan revision:
-//! mouse/gamepad only) — in a game, the panel's Power button powers off
+//! the logo) is the app's home: it's what you see at startup and after
+//! backing out of the shelf — only closing the window ends the app. Nothing
+//! here uses the keyboard (plan revision: mouse/gamepad only) — in a game,
+//! the panel's Power button powers off
 //! (state, saves, TV to snow) and back on again, and Eject only takes once
-//! off, landing back on the idle screen (plan §3.3). "Configurações" (idle
+//! off, landing back on the shelf (plan §3.3). "Configurações" (idle
 //! screen or shelf) opens settings (controls, run-ahead, fullscreen, PCSX Rearmed
 //! core download/update) — see `polystnx_app::settings`.
 //!
@@ -150,12 +150,12 @@ const HELP: &str = "polystnx [--core <lib>] [--config polystnx.cfg]\n\
        [--order shelf|name]\n\
        [--debug-settings main|controls --shot out.bmp]\n\
 \n\
-Idle (TV off) → selector → game → idle, one process. Mouse/gamepad only —\n\
+Idle (TV off) → selector → game → selector, one process. Mouse/gamepad only —\n\
 no keyboard shortcut for anything but gameplay input (D-pad/buttons). The\n\
 idle screen's \"Inserir cartucho\" opens the shelf; it's what you land on at\n\
-startup, after backing out of the shelf, and after ejecting a game. In a\n\
-game, the panel's Power button powers off (saves, TV to snow) and back on\n\
-again; Eject only takes once off, back to idle.\n\
+startup and after backing out of the shelf. In a game, the panel's Power\n\
+button powers off (saves, TV to snow) and back on again; Eject only takes\n\
+once off, back to the shelf.\n\
 \"Configurações\" (idle screen or shelf) opens settings (controls, núcleo\n\
 PCSX Rearmed, run-ahead, fullscreen, checar atualizações ao abrir) — saved\n\
 straight to polystnx.cfg. Window-close on the idle screen, or closing a\n\
@@ -548,9 +548,11 @@ fn main() -> Result<()> {
             plat.set_game_session(false);
             plat.set_playing(false);
             match result {
+                // Disco fora: de volta à estante, que entra por cima da estática.
                 Ok(GameExit::Ejected { static_level }) => {
-                    idle_static = static_level;
-                    break 'shelf;
+                    cab.clear_panel();
+                    shelf_opts.fade_in = Some(static_level);
+                    continue 'shelf;
                 }
                 Ok(GameExit::Quit) => break 'app,
                 Err(e) => {

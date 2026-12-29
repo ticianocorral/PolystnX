@@ -312,7 +312,7 @@ impl Cabinet {
         commands: &[(PanelButton, String, bool)],
     ) {
         let has_logo = if let Some((w, h, rgba)) = logo {
-            self.set_image(PANEL_LOGO_IMG, w, h, rgba);
+            self.set_soft_image(PANEL_LOGO_IMG, w, h, rgba);
             true
         } else {
             false

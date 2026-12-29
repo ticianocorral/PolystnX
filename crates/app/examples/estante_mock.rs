@@ -124,6 +124,7 @@ fn main() -> anyhow::Result<()> {
     cab.set_shelf_panel(ShelfPanelInfo {
         title: "Mundo do Tomate".to_string(),
         logo_img: Some(caixas[0].id),
+        play: true,
         cartridge_img: None,
         backcover_img: None,
         release: Some("1993".to_string()),

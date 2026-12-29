@@ -355,7 +355,6 @@ pub struct Cover<'a> {
     pub title: &'a str,
     pub year: Option<&'a str>,
     pub selected: bool,
-    pub hovered: bool,
     pub favorite: bool,
 }
 
@@ -440,15 +439,6 @@ pub fn draw_cover(
     }
     if c.favorite {
         star(&mut p, cx + cw - 12.0, cy + 12.0, 8.0, (214, 40, 40));
-    }
-    if c.hovered {
-        // O convite para jogar: um CD com a seta de play.
-        let (x, y) = (cx + cw - 24.0, cy + ch - 24.0);
-        p.disc(x, y, 17.0, (176, 182, 192));
-        p.disc(x, y, 4.0, (24, 24, 28));
-        let tip = (x + 10.0, y);
-        let tri = [(x - 1.0, y - 6.0), tip, tip, (x - 1.0, y + 6.0)];
-        p.quad(tri, (20, 20, 26), 255);
     }
 }
 

@@ -29,6 +29,7 @@ pub mod dirs;
 pub mod generic_disc;
 pub mod idle;
 pub mod imgutil;
+pub mod logo;
 pub mod manual;
 pub mod memcard;
 pub mod night_pick;

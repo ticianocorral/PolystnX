@@ -311,7 +311,7 @@ pub(crate) fn find_local_art(dir: &Path, rom_path: &str, display: Option<&str>) 
 }
 
 /// Mark `entry` played and build its launch — shared by Enter/A confirm and
-/// clicking the already-selected tile.
+/// the panel's "Jogar" button.
 fn pick_play(
     catalog: &Catalog,
     logo_dir: &Path,
@@ -1087,7 +1087,6 @@ pub fn run(
             furniture = Some(shape);
         }
 
-        let mut pointer = None;
         let mut picked: Option<ShelfButton> = None;
         if packing.is_some() {
             // O disco está mudando de lugar: nada de jogar ou sair daqui até
@@ -1114,7 +1113,6 @@ pub fn run(
             }
         } else {
             let m = plat.poll_menu(MenuMode::Nav);
-            pointer = m.pointer;
             if m.quit {
                 return Ok(Pick::Quit);
             }
@@ -1235,18 +1233,10 @@ pub fn run(
                 }
                 if let Some((_, at)) = click.filter(|_| picked.is_none() && tool.is_none()) {
                     tool = view::tool_at(&layout, at, opts.night_pick);
-                    // Um clique escolhe, o segundo joga.
-                    match layout.hit(at).filter(|_| tool.is_none()) {
-                        Some(hit) if hit == (cur.zone, cur.idx) => {
-                            if let Some(e) = list!(cur.zone).get(cur.idx) {
-                                return Ok(pick_play(catalog, &logo_dir, &cartridge_dir, e));
-                            }
-                        }
-                        Some(hit) => {
-                            (cur.zone, cur.idx) = hit;
-                            cur.focus = Focus::Covers;
-                        }
-                        None => {}
+                    // O clique só escolhe; quem liga é o "Jogar" do painel.
+                    if let Some(hit) = layout.hit(at).filter(|_| tool.is_none()) {
+                        (cur.zone, cur.idx) = hit;
+                        cur.focus = Focus::Covers;
                     }
                 }
                 match tool {
@@ -1267,6 +1257,11 @@ pub fn run(
             _ => None,
         };
         match picked {
+            Some(ShelfButton::Play) => {
+                if let Some(e) = focused {
+                    return Ok(pick_play(catalog, &logo_dir, &cartridge_dir, e));
+                }
+            }
             Some(ShelfButton::Back) => return Ok(Pick::Back),
             Some(ShelfButton::Settings) => return Ok(Pick::Settings),
             Some(ShelfButton::PanelJump(section)) => {
@@ -1382,8 +1377,10 @@ pub fn run(
             last_focus = focus_key;
         }
         if let Some(e) = focused {
+            if tried_logo.insert(e.rom.sha1.clone()) {
+                load_logo(cab, &logo_dir, e);
+            }
             for (id, dir, tried) in [
-                (wheel_id(&e.rom.sha1), &logo_dir, &mut tried_logo),
                 (
                     cartridge_id(&e.rom.sha1),
                     &cartridge_dir,
@@ -1565,6 +1562,7 @@ pub fn run(
                     ShelfPanelInfo {
                         title: e.title().into_owned(),
                         logo_img: cab.has_image(wid).then_some(wid),
+                        play: true,
                         cartridge_img: cab.has_image(cid).then_some(cid),
                         backcover_img: cab.has_image(bid).then_some(bid),
                         release,
@@ -1597,10 +1595,6 @@ pub fn run(
         let page_ready = manual
             .as_ref()
             .is_some_and(|m| cab.has_image(manual_page_id(&m.sha1, m.page)));
-        // O jogo sob o cursor do mouse ganha o botão de jogar.
-        let hovered = pointer
-            .and_then(|at| glass_point(cab, at))
-            .and_then(|(_, at)| layout.hit(at));
         let count = match (games.len(), query.is_empty()) {
             (1, true) => tr!("1 game", "1 jogo").to_string(),
             (n, true) => tr!(format!("{n} games"), format!("{n} jogos")),
@@ -1640,7 +1634,6 @@ pub fn run(
                         title: &e.title(),
                         year: year.as_deref(),
                         selected: (cur.zone, cur.idx) == (zone, i),
-                        hovered: hovered == Some((zone, i)),
                         favorite: e.rom.favorite,
                     };
                     view::draw_cover(d, &layout, (zone, i), &cover, opts.theme);
@@ -1713,7 +1706,6 @@ pub fn run(
                         title,
                         year: year.as_deref(),
                         selected: false,
-                        hovered: false,
                         favorite: false,
                     };
                     (cover, why.as_str())
@@ -1748,8 +1740,8 @@ pub fn run(
 /// A simple, scrollable ranking of every game with any recorded playtime,
 /// most time played first (plan revision: "colocar um botao para historico
 /// listando os jogos mais jogados em todo periodo") — the shelf's own
-/// "Histórico" button. Clicking a row launches it, same as the shelf's own
-/// grid; "Voltar" here means "back to the shelf", not all the way to idle
+/// "Histórico" button. Clicking a row selects it and the panel's "Jogar"
+/// launches it, same as the shelf's own grid; "Voltar" here means "back to the shelf", not all the way to idle
 /// (the caller, `polystnx.rs`'s main loop, treats this call's `Pick::Back`
 /// that way, same as it already special-cases `Pick::Settings`).
 pub fn run_history(plat: &mut Platform, cab: &mut Cabinet, catalog: &Catalog) -> Result<Pick> {
@@ -1763,11 +1755,18 @@ pub fn run_history(plat: &mut Platform, cab: &mut Cabinet, catalog: &Catalog) ->
     let mut next = Instant::now() + frame;
     let mut hint_rects: Vec<Rect> = Vec::new();
 
+    // A linha que o painel mostra agora.
+    let mut shown: Option<usize> = None;
     cab.set_shelf_panel(empty_shelf_panel());
 
     loop {
         if sel >= ranked.len() {
             sel = ranked.len().saturating_sub(1);
+        }
+        if let Some((e, _)) = ranked.get(sel).filter(|_| shown != Some(sel)) {
+            let panel = history_panel(cab, &logo_dir, e);
+            cab.set_shelf_panel(panel);
+            shown = Some(sel);
         }
 
         let m = plat.poll_menu(MenuMode::Nav);
@@ -1802,6 +1801,11 @@ pub fn run_history(plat: &mut Platform, cab: &mut Cabinet, catalog: &Catalog) ->
             }
             if let Some(hit) = cab.hit_shelf_button(ox, oy) {
                 match hit {
+                    ShelfButton::Play => {
+                        if let Some((e, _)) = ranked.get(sel) {
+                            return Ok(pick_play(catalog, &logo_dir, &cartridge_dir, e));
+                        }
+                    }
                     ShelfButton::Back => return Ok(Pick::Back),
                     ShelfButton::Settings => return Ok(Pick::Settings),
                     ShelfButton::Refresh => return Ok(Pick::Refresh),
@@ -1817,10 +1821,6 @@ pub fn run_history(plat: &mut Platform, cab: &mut Cabinet, catalog: &Catalog) ->
                     return Ok(Pick::Back);
                 }
                 if let Some(i) = list_row_at(gx, gy, top, ranked.len()) {
-                    if i == sel {
-                        let (e, _) = &ranked[i];
-                        return Ok(pick_play(catalog, &logo_dir, &cartridge_dir, e));
-                    }
                     sel = i;
                 }
             }
@@ -1837,12 +1837,29 @@ pub fn run_history(plat: &mut Platform, cab: &mut Cabinet, catalog: &Catalog) ->
 /// `run_history`, one frame captured through the tube instead of a live loop.
 pub fn capture_history_preview(cab: &mut Cabinet, catalog: &Catalog, path: &Path) -> Result<()> {
     let ranked = ranked_by_playtime(catalog)?;
-    cab.set_shelf_panel(empty_shelf_panel());
+    let logo_dir = crate::dirs::assets_dir().join("logo");
+    let panel = match ranked.first() {
+        Some((e, _)) => history_panel(cab, &logo_dir, e),
+        None => empty_shelf_panel(),
+    };
+    cab.set_shelf_panel(panel);
     let render = |d: &mut Screen| {
-        draw_history_list(d, &ranked, 0, None);
+        draw_history_list(d, &ranked, 0, Some(0));
     };
     cab.capture_shelf(PAGE_BG, render, path)
         .map_err(|e| anyhow::anyhow!(e.to_string()))
+}
+
+/// O painel do histórico: a logo (ou o título) do jogo da linha e o "Jogar".
+fn history_panel(cab: &mut Cabinet, logo_dir: &Path, e: &CatalogEntry) -> ShelfPanelInfo {
+    load_logo(cab, logo_dir, e);
+    let id = wheel_id(&e.rom.sha1);
+    ShelfPanelInfo {
+        title: e.title().into_owned(),
+        logo_img: cab.has_image(id).then_some(id),
+        play: true,
+        ..empty_shelf_panel()
+    }
 }
 
 /// Every scanned game with `total_playtime_secs > 0`, most time played
@@ -1865,14 +1882,14 @@ fn ranked_by_playtime(catalog: &Catalog) -> Result<Vec<(CatalogEntry, u64)>> {
 }
 
 /// A blank flat panel — just the Voltar/Configuracoes buttons, no game
-/// focused (the history list isn't a "selection" the way the shelf's grid
-/// is; clicking a row launches straight away instead of just selecting it).
+/// focused.
 pub(crate) fn empty_shelf_panel() -> ShelfPanelInfo {
     ShelfPanelInfo {
         section: PanelSection::Informacoes,
         manual_first_page: None,
         title: String::new(),
         logo_img: None,
+        play: false,
         cartridge_img: None,
         backcover_img: None,
         release: None,
@@ -1946,6 +1963,20 @@ fn draw_history_list(
         (&["B"], tr!("back", "voltar")),
     ];
     view::draw_hints(&mut p, foot, &hints)
+}
+
+/// Registra a logo do jogo, com o contorno claro se ela for escura. Sem
+/// arte, ou já registrada, não faz nada.
+fn load_logo(cab: &mut Cabinet, dir: &Path, e: &CatalogEntry) {
+    let id = wheel_id(&e.rom.sha1);
+    if cab.has_image(id) {
+        return;
+    }
+    let art = find_local_art(dir, &e.rom.path, Some(&e.title()));
+    if let Some(Ok((w, h, rgba))) = art.map(|p| decode_art(&p)) {
+        let (w, h, rgba) = crate::logo::prepare(w, h, rgba);
+        cab.set_soft_image(id, w, h, &rgba);
+    }
 }
 
 /// Decode a cover or logo PNG/JPEG to tightly-packed RGBA, downscaled for

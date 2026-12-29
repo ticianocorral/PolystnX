@@ -766,7 +766,7 @@ fn draw_shelf_column(
         } else {
             tr!("★ Add favorite", "★ Favoritar")
         };
-        let r = p.accent((x, bottom, iw, 42.0), label, "");
+        let r = p.soft((x, bottom, iw, 42.0), label, "", true);
         buttons.push((ShelfButton::ToggleFavorite, r));
     }
     if let Some(working) = panel.and_then(|p| p.create_poly) {
@@ -803,6 +803,15 @@ fn draw_shelf_column(
         }
         None => logo_or_title(p, None, &panel.title, (x, PAD, iw, 116.0)),
     } + GAP;
+    if panel.play {
+        let r = p.accent((x, y, iw, 42.0), tr!("Play", "Jogar"), "A");
+        buttons.push((ShelfButton::Play, r));
+        y += 42.0 + 2.0 + GAP;
+        // O histórico: só o jogo da linha e o botão, sem a ficha.
+        if panel.favorite.is_none() {
+            return buttons;
+        }
+    }
 
     let has = |s: PanelSection| match s {
         PanelSection::CapaTraseira => panel.backcover_img.is_some(),

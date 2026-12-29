@@ -12,7 +12,16 @@ inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
   símbolos do controle (`shelf_theme = "ps1"`). É o padrão em instalações
   novas; quem já usa o app fica com o tema que está no cfg.
 
+### Mudado
+- **Botão "Jogar"** no painel da estante, logo abaixo da logo. Clicar de novo na
+  capa não liga mais o jogo: o clique só escolhe. No histórico é igual, com a
+  logo do jogo da linha no painel. No controle, o A continua jogando.
+- Tirar o disco (OPEN/CLOSE com o console desligado) volta para a estante, não
+  mais para a tela inicial.
+
 ### Corrigido
+- Logos escuras ganham um contorno claro e não somem mais no fundo do painel,
+  como no SixteeN.
 - O nome aparece como **PolyStnX** (P, S e X maiúsculos) na frente da TV, nos
   textos do app, no manual do console, no site e nos pacotes. A pasta de dados e
   os links do GitHub não mudam.

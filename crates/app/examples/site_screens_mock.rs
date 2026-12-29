@@ -144,6 +144,7 @@ fn main() -> anyhow::Result<()> {
         cab.set_shelf_panel(polystnx_platform::ShelfPanelInfo {
             title: GAME_TITLE.to_string(),
             logo_img: Some(logo_id),
+            play: true,
             cartridge_img: Some(cart_id),
             backcover_img: None,
             release: Some("1993".to_string()),

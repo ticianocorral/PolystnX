@@ -54,6 +54,7 @@ fn main() -> anyhow::Result<()> {
     cab.set_shelf_panel(ShelfPanelInfo {
         title: "Tekken 3".to_string(),
         logo_img: None,
+        play: true,
         cartridge_img: None,
         backcover_img: None,
         release: Some("1998".to_string()),

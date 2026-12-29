@@ -43,8 +43,7 @@ pub(crate) const OFF_STATIC_LEVEL: f32 = 0.12;
 
 /// Why the run-loop returned.
 pub enum GameExit {
-    /// Ejected — the caller should show the idle/root screen again (not the
-    /// shelf directly). Carries the signal-off static level the screen
+    /// Ejected — the caller goes back to the shelf. Carries the signal-off static level the screen
     /// settled on, so the next screen can fade in over it instead of a fresh
     /// burst (plan §3.3, "a estante entra por cima").
     Ejected { static_level: f32 },
@@ -1033,7 +1032,8 @@ pub fn run_game(
             }
         })
     };
-    let logo_img = decode_panel_art(&spec.logo, "logo");
+    let logo_img =
+        decode_panel_art(&spec.logo, "logo").map(|(w, h, rgba)| crate::logo::prepare(w, h, rgba));
     // Console tag wordmark on the slot's base (plan revision) — reloaded per
     // game launch so a direct `emu-run` shows it too; the baked-in image is
     // the fallback (see `console_art`).
