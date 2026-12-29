@@ -30,6 +30,13 @@
     <binary>polystnx</binary>
   </provides>
   <releases>
+    <release version="3.0.1" date="2026-12-29">
+      <description>
+        <p>A sala inteira redesenhada: estante, configurações e caderno
+        dentro da TV, tema console PS1 na estante, um arquivo por jogo
+        (.poly), dois jogadores, inglês e o menu do jogo no controle.</p>
+      </description>
+    </release>
     <release version="1.0.0-beta" date="2026-10-07">
       <description>
         <p>Primeira beta pública: PCSX Rearmed como core, setup de primeiro

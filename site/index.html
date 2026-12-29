@@ -7,7 +7,7 @@
   <meta name="description" content="PolyStnX: um frontend de console para o PCSX Rearmed — a sala inteira ao redor do emulador de PlayStation, para macOS, Windows e Linux, com estante de jogos e manual em PDF.">
   <meta property="og:title" content="PolyStnX">
   <meta property="og:description" content="Um PlayStation inteiro na sua TV — leitor de disco, memory card e DualShock de verdade.">
-  <meta property="og:image" content="assets/screenshot.jpg?v=2">
+  <meta property="og:image" content="assets/screenshot.jpg?v=3">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -26,7 +26,7 @@
 
   <header class="cabecalho">
     <p class="cabecalho-ref">PSX-1000 · MANUAL DE INSTRUÇÕES</p>
-    <p class="cabecalho-ref">REV. 1.2.2-beta</p>
+    <p class="cabecalho-ref">REV. 3.0.1</p>
     <a class="cabecalho-link" href="https://github.com/ticianocorral/PolystnX">github.com/ticianocorral/PolystnX</a>
   </header>
 
@@ -60,18 +60,18 @@
               <p class="capa-formatos">
                 <a href="https://github.com/ticianocorral/PolystnX/releases/latest">macOS · dmg</a>
                 <a href="https://github.com/ticianocorral/PolystnX/releases/latest">Windows · zip</a>
-                <a href="https://github.com/ticianocorral/PolystnX/releases/latest">Linux · AppImage</a>
+                <a href="https://github.com/ticianocorral/PolystnX/releases/latest">Linux · AppImage / flatpak</a>
               </p>
             </div>
             <p class="capa-selo">
-              <span class="carimbo" title="última release publicada">v<span data-release>1.2.2-beta</span></span>
+              <span class="carimbo" title="última release publicada">v<span data-release>3.0.1</span></span>
               <span class="capa-selo-txt">SDL3 embutida · macOS / Windows / Linux / Steam Deck</span>
             </p>
           </div>
           <figure class="figura capa-figura">
-            <img src="assets/screenshot.jpg?v=2" width="1280" height="800" loading="eager"
-                 alt="Resident Evil 3 rodando na intro, no tubo curvado, com o painel lateral: logotipo do jogo, disco no leitor entre Power e Open, memory card e comandos">
-            <figcaption><span>Fig. 1</span> o console ligado: a intro do Resident Evil 3 no tubo, disco no leitor</figcaption>
+            <img src="assets/screenshot.jpg?v=3" width="1600" height="900" loading="eager"
+                 alt="A tela de título de Castlevania: Symphony of the Night na TV de tubo, com o painel ao lado: logo do jogo, comandos, notas fixadas e o console com o disco girando">
+            <figcaption><span>Fig. 1</span> o console ligado: Castlevania: Symphony of the Night na TV, disco girando no leitor</figcaption>
           </figure>
         </div>
       </div>
@@ -112,9 +112,7 @@
             <p>
               O tubo curva a imagem com scanlines e vinheta, e abre em tela
               cheia na resolução nativa do seu monitor — laptop, TV ou Steam
-              Deck. Tudo se opera com <strong>mouse e gamepad</strong>; a
-              única exceção é escrever uma anotação, que precisa de teclado
-              por natureza.
+              Deck. Tudo se opera com <strong>mouse ou gamepad</strong>: segurar Select+Start abre o menu do jogo na TV, e um teclado na tela escreve buscas e anotações.
             </p>
             <p>
               Importante: <strong>o PolyStnX não é um emulador novo</strong>.
@@ -133,10 +131,11 @@
             <h3>nesta caixa</h3>
             <ul>
               <li>painel do console com os botões Power, Reset e Open de verdade</li>
-              <li>tubo CRT com filtro NTSC RF, curvatura e vinheta</li>
+              <li>tubo CRT com scanlines, curvatura e vinheta</li>
               <li>disco que desce, assenta no spindle e gira sob a tampa translúcida</li>
               <li>memory card com corpo: adesivo com o nome e os gestos Trocar/Ejetar</li>
-              <li>vibração DualShock direto no seu gamepad</li>
+              <li>vibração DualShock direto no seu gamepad, e dois jogadores</li>
+              <li>textos em português ou inglês</li>
               <li>boot real da BIOS quando você aperta o Power</li>
               <li>versão do app e do núcleo PCSX Rearmed em uso no pé da tela inicial</li>
             </ul>
@@ -152,6 +151,11 @@
           <span class="secao-num" aria-hidden="true">2</span>
           <h2>Como ligar</h2>
         </header>
+        <figure class="figura">
+          <img src="assets/inicial.jpg?v=3" width="1600" height="900" loading="lazy"
+               alt="A tela inicial: a TV no AV 1, o botão Estante de games, o manual do console, as configurações e o console com o leitor vazio">
+          <figcaption><span>Fig. 2</span> a tela inicial: TV no AV 1 e o leitor à espera do disco</figcaption>
+        </figure>
         <ol class="passos">
           <li class="passo">
             <p class="passo-num">passo 1</p>
@@ -159,7 +163,7 @@
             <p>
               <a href="https://github.com/ticianocorral/PolystnX/releases/latest">Última release</a>:
               <strong>DMG</strong> para macOS, <strong>zip</strong> para
-              Windows e <strong>AppImage</strong> para Linux — todos com a
+              Windows e <strong>AppImage</strong> ou <strong>flatpak</strong> para Linux — todos com a
               SDL3 embutida, sem instalar dependência nenhuma.
             </p>
           </li>
@@ -189,9 +193,7 @@
             <p class="passo-num">passo 4</p>
             <h3>Instale o núcleo</h3>
             <p>
-              Na tela inicial, o botão <strong>“Baixar núcleo”</strong> traz
-              o PCSX Rearmed do buildbot da libretro e o mantém atualizado —
-              a seta só acende quando existe commit novo de verdade.
+              Na tela inicial, o botão <strong>“Baixar núcleo”</strong> traz o PCSX Rearmed testado com esta versão do app e confere o arquivo por SHA-256 antes de instalar.
             </p>
           </li>
         </ol>
@@ -203,7 +205,7 @@
             <tr><th>Linux</th><td>x86_64 — AppImage autônomo; Steam Deck testado</td></tr>
             <tr><th>discos</th><td>CHD; <code>.m3u</code> para multi-disco; <code>.poly</code>, o jogo inteiro num arquivo só</td></tr>
             <tr><th>BIOS</th><td>a da sua própria console, em <code>bios/</code> — nunca distribuída nem baixada pelo app</td></tr>
-            <tr><th>controles</th><td>mouse + gamepad (DualShock vibra); teclado só para anotações</td></tr>
+            <tr><th>controles</th><td>mouse, gamepad (DualShock vibra) ou teclado; dois jogadores, com mapa de botões para cada um</td></tr>
           </tbody>
         </table>
       </div>
@@ -217,9 +219,9 @@
           <h2>A estante de jogos</h2>
         </header>
         <figure class="figura">
-          <img src="assets/estante.jpg?v=2" width="1280" height="800" loading="lazy"
-               alt="A estante de jogos real: a biblioteca do autor com seis discos de PlayStation nas prateleiras de madeira com fita LED, e o painel do Duke Nukem com ano, editora, nota da IGDB e tempos do HowLongToBeat">
-          <figcaption><span>Fig. 2</span> a estante de verdade: a biblioteca real, prateleiras de madeira e o painel do jogo</figcaption>
+          <img src="assets/estante.jpg?v=3" width="1600" height="900" loading="lazy"
+               alt="A estante dentro da TV, com Castlevania, MediEvil e Winning Eleven 2002 em prateleiras de plástico cinza sobre o fundo azul com esferas da BIOS, e o painel do Castlevania com ano, editora, nota da IGDB e tempo do HowLongToBeat">
+          <figcaption><span>Fig. 3</span> a estante no tema console PS1: plástico cinza, LED e o fundo da BIOS</figcaption>
         </figure>
         <div class="secao-grid">
           <div class="secao-texto">
@@ -227,15 +229,11 @@
               A estante é a prateleira da sala: busca instantânea, faixa de
               favoritos, álbum de prints e histórico — com
               <strong>tempo de jogo por jogo</strong>, contando só com o
-              console ligado, e por sessão. Prateleiras de madeira seguram as
-              capas 3D dentro da TV: um clique escolhe e o botão Jogar liga.
+              console ligado, e por sessão. As capas 3D ficam em prateleiras dentro da TV: um clique escolhe e o botão <strong>Jogar</strong> liga. O móvel muda de tema: console PS1, madeira, expositor de metal, rack de som, quarto anos 90 e fliperama. E, sem ideia do que jogar, a <strong>sugestão da noite</strong> sorteia.
             </p>
             <p>
               No painel do jogo, abas de informação, capa traseira e
-              <strong>manual em PDF dentro da TV</strong>, com páginas
-              viradas no próprio painel. Cheats curados em checklist e 15
-              slots de captura de tela nomeáveis moram no livro de
-              anotações, que abre com o console pausado.
+              <strong>manual em PDF dentro da TV</strong>, mesmo escaneado, ou numa pasta de imagens. Ao ligar, o <strong>Cheater Fish</strong> oferece os cheats da região do disco. Prints e notas moram no caderno, que abre com o console pausado, e dá para fixar vários no painel.
             </p>
           </div>
           <aside class="lateral">
@@ -264,9 +262,9 @@
           <h2>O disco e o memory card</h2>
         </header>
         <figure class="figura">
-          <img src="assets/disco.gif?v=2" width="800" height="500" loading="lazy"
-               alt="O disco do Resident Evil 3 descendo e assentando no spindle do leitor, entre as chaves Power e Open">
-          <figcaption><span>Fig. 3</span> o disco do jogo desce e assenta no spindle, entre as chaves Power e Open</figcaption>
+          <img src="assets/disco.gif?v=3" width="800" height="450" loading="lazy"
+               alt="O disco do MediEvil descendo e assentando no spindle do leitor, entre os botões Power e Open">
+          <figcaption><span>Fig. 4</span> o disco do jogo desce e assenta no spindle, entre os botões Power e Open</figcaption>
         </figure>
         <div class="secao-grid">
           <div class="secao-texto">
@@ -307,11 +305,11 @@
         <table class="tabela tabela-larga">
           <tbody>
             <tr><th>emulação</th><td><a href="https://github.com/libretro/pcsx_rearmed">PCSX Rearmed</a> (port libretro) — baixado e atualizado pelo app; o PolyStnX é um frontend de console ao redor, <strong>não um emulador novo</strong></td></tr>
-            <tr><th>vídeo</th><td>filtro NTSC RF do blargg, scanlines, tela cheia na resolução nativa do monitor</td></tr>
+            <tr><th>vídeo</th><td>tubo CRT com curvatura, scanlines, tela cheia na resolução nativa do monitor</td></tr>
             <tr><th>áudio</th><td>48 kHz estéreo, com o som do leitor deduzido do conteúdo</td></tr>
             <tr><th>vibração</th><td>DualShock no gamepad — a interface de rumble do libretro, drenada a cada quadro</td></tr>
-            <tr><th>código</th><td><a href="https://www.rust-lang.org/">Rust</a> sobre <a href="https://wiki.libsdl.org/SDL3/README/README">SDL3</a>, em cinco camadas de crates: apresentação, domínio, emulação, plataforma e NTSC</td></tr>
-            <tr><th>pacotes</th><td>DMG / zip / AppImage com SDL3 embutida, gerados a cada release</td></tr>
+            <tr><th>código</th><td><a href="https://www.rust-lang.org/">Rust</a> sobre <a href="https://wiki.libsdl.org/SDL3/README/README">SDL3</a>, em quatro camadas de crates: apresentação, domínio, emulação e plataforma</td></tr>
+            <tr><th>pacotes</th><td>DMG / zip / AppImage / flatpak com SDL3 embutida, gerados a cada release</td></tr>
             <tr><th>dados</th><td>100% locais — sem banco de dados, sem nuvem, sem telemetria</td></tr>
           </tbody>
         </table>
@@ -331,8 +329,7 @@
             As telas vêm do console do autor em uso real — mas
             <strong>nenhum jogo, BIOS ou núcleo é distribuído</strong> com o
             app: seus discos são seus, a BIOS é o arquivo da sua própria
-            console, e o núcleo PCSX Rearmed é baixado direto do buildbot
-            oficial da libretro.
+            console, e o núcleo PCSX Rearmed (build da libretro) é baixado à parte, pelo próprio app.
           </p>
         </div>
         <div class="secao-grid">
@@ -341,8 +338,7 @@
             <p>
               Todas as imagens são <strong>prints de verdade do app</strong>,
               capturados do console em funcionamento com a biblioteca real do
-              autor — os seis discos na estante e a intro do
-              <strong>Resident Evil 3</strong> no tubo. Os jogos comerciais e
+              autor — os três discos na estante e a tela de título de <strong>Castlevania: Symphony of the Night</strong> na TV. Os jogos comerciais e
               as suas capas pertencem aos seus donos e
               <strong>nenhum disco é distribuído</strong>.
             </p>

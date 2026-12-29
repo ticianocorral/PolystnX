@@ -8,13 +8,16 @@ dentro da cena: no PSX, a tampa abre, o disco entra com a etiqueta impressa,
 os memory cards ocupam os slots — e o Power mostra o boot real da BIOS.
 Projeto pessoal, sem fins comerciais.
 
-**Status: Fase 0** (provar as premissas). O plano completo do fork está em
+O manual está no [site](https://ticianocorral.github.io/PolystnX/) e os pacotes
+para macOS, Windows e Linux na
+[última release](https://github.com/ticianocorral/PolystnX/releases/latest). O
+plano original do fork está em
 [`docs/plano-psx-xperience.md`](docs/plano-psx-xperience.md).
 
 ## Decisões fechadas
 
-- **Núcleo**: SwanStation via libretro, baixado pelo próprio app (buildbot do
-  libretro). Nunca distribuído com o app.
+- **Núcleo**: PCSX Rearmed via libretro, baixado pelo próprio app (um build fixo,
+  conferido por SHA-256). Nunca vem dentro dos pacotes.
 - **Disco**: só `.chd` (conversão de cue/bin com `chdman`, fora do app).
   Multi-disco por `.m3u` apontando os CHDs do jogo.
 - **Um arquivo por jogo**: o `.poly` junta os discos, a arte, o manual e as
@@ -47,7 +50,7 @@ cargo build --features polystnx-platform/vendored-sdl
 `emu-run` roda um disco solto sem o resto do app:
 
 ```bash
-cargo run --bin emu-run -- --core caminho/swanstation_libretro.dylib --rom jogo.chd
+cargo run --bin emu-run -- --core caminho/pcsx_rearmed_libretro.dylib --rom jogo.chd
 ```
 
 Nenhum core, disco ou BIOS é distribuído com o projeto — ver

@@ -1,11 +1,12 @@
 //! Prints REAIS do site: as telas de verdade do app — catálogo real do
-//! jogador, núcleo PCSX Rearmed real, disco real da biblioteca (Resident
-//! Evil 3) e a animação de inserção do disco pelo caminho de verdade
+//! jogador, núcleo PCSX Rearmed real, disco real da biblioteca e a animação de inserção do disco pelo caminho de verdade
 //! (`run_game`). Nenhum pixel é desenhado à mão aqui; tudo vem do app como
 //! o jogador vê.
 //!
-//! Rodar: `cargo run -p polystnx-app --example site_screens_real` — escreve
-//! BMPs em /tmp/site-real/ (inicial, estante, hero, cartanim/cart-NN).
+//! Rodar: `site_screens_real <pasta> <disco> <quadro> [largura altura]`, com
+//! `<disco>` sendo o nome do `.chd` sem a extensão — escreve BMPs na pasta
+//! (inicial, estante, hero, cartanim/cart-NN). O jogo roda de verdade e
+//! grava saves: use uma cópia da pasta de dados, apontada por `HOME`.
 //! Converter para site/assets/ com
 //! `sips -s format jpeg` e montar o GIF do disco com os frames cart-NN.
 
@@ -19,20 +20,28 @@ use polystnx_app::shelf::{self, ShelfOpts};
 use polystnx_domain::{Catalog, NoIntroDat, Order};
 use polystnx_platform::Platform;
 
-/// O disco do site: a capa, a logo e a arte do disco existem na biblioteca
-/// do autor, e o boot é rápido o bastante para chegar ao jogo no frame do
-/// shot.
-const DISCO: &str = "Resident Evil 3 - Nemesis (USA, Canada)";
-
 fn main() -> anyhow::Result<()> {
-    let out = PathBuf::from("/tmp/site-real");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [out, disco, quadro, size @ ..] = args.as_slice() else {
+        anyhow::bail!("uso: site_screens_real <pasta> <disco> <quadro> [largura altura]");
+    };
+    let out = PathBuf::from(out);
+    let quadro: u32 = quadro.parse()?;
+    let num = |i: usize, d: u32| size.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (w, h) = (num(0, 1920), num(1, 1080));
     std::fs::create_dir_all(&out)?;
 
     let mut plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolyStnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", w, h, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    cab.set_nameplate("PolyStnX v1.2.2-beta\nPCSX Rearmed r26");
+    cab.set_capture_size(Some((w, h)));
+    cab.set_nameplate(concat!(
+        "PolyStnX v",
+        env!("CARGO_PKG_VERSION"),
+        "\nPCSX Rearmed r26"
+    ));
+    polystnx_app::console_art::load_brand_images(&mut cab);
 
     // --- Tela inicial de verdade: tubo em estática no AV 1, painel idle
     //     real ("Estante de games" + rodapé), sem prompts de setup. ---
@@ -55,7 +64,6 @@ fn main() -> anyhow::Result<()> {
     let dat = NoIntroDat::load(&dirs::nointro_dat_path()).ok();
     let catalog = Catalog::open_with_dat(&dirs::roms_dir(), &dirs::library_path(), dat.as_ref())
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    plat.debug_set_pointer(Some((160, 380)));
     let opts = ShelfOpts {
         order: Order::Shelf,
         max_frames: Some(240),
@@ -65,7 +73,7 @@ fn main() -> anyhow::Result<()> {
     let _ = shelf::run(&mut plat, &mut cab, &catalog, &opts)?;
     println!("wrote estante.bmp");
 
-    // --- Hero + animação do disco: o Resident Evil 3 da biblioteca rodando
+    // --- Hero + animação do disco: o jogo da biblioteca rodando
     //     no núcleo real, com a arte do próprio jogador. Duas passadas: a
     //     primeira só salva os frames da inserção do disco e sai; a segunda
     //     roda até o frame do shot. Lançamento SEM card, igual ao app (a
@@ -73,15 +81,15 @@ fn main() -> anyhow::Result<()> {
     let mut cfg = Config::load(None)?;
     let base = GameSpec {
         core: dirs::core_dir().join("pcsx_rearmed_libretro.dylib"),
-        rom: dirs::roms_dir().join(format!("{DISCO}.chd")),
+        rom: dirs::roms_dir().join(format!("{disco}.chd")),
         system_dir: dirs::roms_dir().parent().unwrap().join("bios"),
         save_dir: dirs::saves_dir(),
         notes_dir: dirs::notes_dir(),
         shot: None,
-        logo: Some(dirs::assets_dir().join("logo").join(format!("{DISCO}.png"))),
+        logo: Some(dirs::assets_dir().join("logo").join(format!("{disco}.png"))),
         card1: None,
         display_title: None,
-        cartridge: Some(dirs::assets_dir().join("disc").join(format!("{DISCO}.png"))),
+        cartridge: Some(dirs::assets_dir().join("disc").join(format!("{disco}.png"))),
         shot_off: false,
         debug_note_capture: false,
         debug_shot_pause: false,
@@ -95,10 +103,7 @@ fn main() -> anyhow::Result<()> {
     println!("wrote cartanim frames");
 
     let mut hero = base.clone_shallow();
-    // 2400 frames (~40 s de jogo): o boot do RE3 atravessa BIOS, tela preta
-    // e logo da Capcom antes da intro — no frame 900 o tubo ainda estava
-    // preto.
-    hero.shot = Some((out.join("hero.bmp"), 2400));
+    hero.shot = Some((out.join("hero.bmp"), quadro));
     let _ = runner::run_game(&mut plat, &mut cab, &hero, &mut cfg)?;
     println!("wrote hero.bmp");
 

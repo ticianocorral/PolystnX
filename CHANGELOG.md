@@ -6,10 +6,12 @@ inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
 
 ## [Não lançado]
 
+## [3.0.1] - 2026-12-29
+
 ### Adicionado
 - **Tema "console PS1" na estante**, só do PolyStnX: prateleiras no plástico
-  cinza do console, com grelhas e LED, e fundo de polígonos com dithering e os
-  símbolos do controle (`shelf_theme = "ps1"`). É o padrão em instalações
+  cinza do console, com grelhas e LED, e o fundo da BIOS: o clarão azul com
+  as esferas (`shelf_theme = "ps1"`). É o padrão em instalações
   novas; quem já usa o app fica com o tema que está no cfg.
 - **Menu do jogo no controle**: segurar Select+Start por quase um segundo abre,
   na TV, o que antes só o mouse alcançava: ligar e desligar, salvar e carregar
@@ -35,6 +37,12 @@ inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
 - O nome aparece como **PolyStnX** (P, S e X maiúsculos) na frente da TV, nos
   textos do app, no manual do console, no site e nos pacotes. A pasta de dados e
   os links do GitHub não mudam.
+
+### Removido
+- Limpeza do que não era mais usado: o filtro `snes_ntsc`, a identificação de
+  ROMs de SNES, o chiado de TV fora do ar (que já não tocava), geradores de
+  tabelas antigas, exemplos de diagnóstico e imagens sem uso. Nada muda no uso
+  do app.
 
 ## [3.0.0] - 2026-12-28
 

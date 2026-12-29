@@ -5,9 +5,9 @@ name: Release
 # the pushed tag. All three build with the vendored-sdl feature, so none of
 # them need SDL3 installed on the machine that runs them.
 #
-# The core (swanstation_libretro) and ROMs are never bundled — see
-# THIRD-PARTY-NOTICES.md. `xperience` looks for `--core`, then
-# $PSX_XPERIENCE_CORE, then <data dir>/core/swanstation_libretro.{dylib,so,dll}.
+# The core (pcsx_rearmed_libretro) and ROMs are never bundled — see
+# THIRD-PARTY-NOTICES.md. `polystnx` looks for `--core`, then
+# $PSX_XPERIENCE_CORE, then <data dir>/core/pcsx_rearmed_libretro.{dylib,so,dll}.
 
 on:
   push:
