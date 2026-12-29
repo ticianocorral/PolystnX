@@ -536,43 +536,17 @@ const IGDB_ICON_IMG: u64 = 0x4947_4442;
 /// painel que tiver bloco de tempos.
 const HLTB_ICON_IMG: u64 = 0x484C_5442;
 
-/// O bloco HowLongToBeat do painel — as 4 barras do card do site (história
-/// principal, + extras, completista, todos os estilos), a largura
-/// proporcional contra o maior tempo do jogo. Minuto zero vale como sem
-/// voto (arredondamento de jogo curtíssimo), e a cor por estilo segue o
-/// site: azul, índigo, vermelho, teal.
+/// O bloco HowLongToBeat do painel: o tempo da história principal ou, sem
+/// ele, o do principal + extras. Minuto zero vale como sem voto
+/// (arredondamento de jogo curtíssimo).
 fn hltb_bars(i: &polystnx_domain::InfosData, icon: u64) -> polystnx_platform::HltbBars {
-    let estilos = [
-        (
-            tr!("main story", "história principal"),
-            i.hltb_main,
-            (52, 124, 246),
-        ),
-        (
-            tr!("main + extras", "principal + extras"),
-            i.hltb_extra,
-            (86, 88, 204),
-        ),
-    ];
-    let maior = estilos
-        .iter()
-        .filter_map(|(_, v, _)| v.filter(|minutos| *minutos > 0))
-        .max()
-        .unwrap_or(1) as f32;
+    let minutos = [i.hltb_main, i.hltb_extra]
+        .into_iter()
+        .flatten()
+        .find(|minutos| *minutos > 0);
     polystnx_platform::HltbBars {
         icon,
-        rows: estilos
-            .into_iter()
-            .filter_map(|(label, minutos, color)| {
-                let minutos = minutos.filter(|minutos| *minutos > 0)?;
-                Some(polystnx_platform::HltbBar {
-                    label: label.to_string(),
-                    text: format_playtime(minutos * 60),
-                    frac: minutos as f32 / maior,
-                    color,
-                })
-            })
-            .collect(),
+        time: minutos.map_or_else(String::new, |m| format_playtime(m * 60)),
     }
 }
 
@@ -1317,7 +1291,7 @@ pub fn run(
                     packing = Some(Packing::start(e));
                 }
             }
-            Some(ShelfButton::Refresh) | None => {}
+            None => {}
         }
         if let Some(done) = packing.as_ref().and_then(Packing::poll) {
             let name = packing.take().map(|p| p.name.clone()).unwrap_or_default();
@@ -1808,7 +1782,6 @@ pub fn run_history(plat: &mut Platform, cab: &mut Cabinet, catalog: &Catalog) ->
                     }
                     ShelfButton::Back => return Ok(Pick::Back),
                     ShelfButton::Settings => return Ok(Pick::Settings),
-                    ShelfButton::Refresh => return Ok(Pick::Refresh),
                     // The history screen's panel never has any per-game
                     // content, so it never scrolls (and never has a back
                     // cover to enlarge).

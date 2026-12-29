@@ -382,8 +382,6 @@ impl Cabinet {
             Some(TvPower::Collapsing { frames }) => {
                 if frames + 1 >= TV_COLLAPSE_FRAMES {
                     self.tv_power = Some(TvPower::Off);
-                    // O hiss morre com a TV (o stream fecha junto).
-                    self.hiss = None;
                 } else {
                     self.tv_power = Some(TvPower::Collapsing { frames: frames + 1 });
                 }

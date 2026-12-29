@@ -4,15 +4,6 @@ use super::scenes::{Side, Signal};
 use super::*;
 
 impl Cabinet {
-    /// A passagem estante → console: o último quadro da estante, ainda no
-    /// buffer do vidro, dissolve sobre a tela sem sinal. `t` 0..=1, 0 =
-    /// estante inteira. O resto da janela já é o do jogo.
-    pub fn present_shelf_fade(&mut self, level: f32, t: f32) {
-        let alpha = 1.0 - t.clamp(0.0, 1.0);
-        self.draw_scene(Signal::Static(level), Some(alpha), Side::Game);
-        self.present_tube();
-    }
-
     /// A TV sem sinal (console desligado ou nenhum jogo). `level` 1.0 = o
     /// clarão de ligar, 0.0 = o azul de repouso.
     pub fn present_static(&mut self, level: f32) {
@@ -40,15 +31,6 @@ impl Cabinet {
     /// resting state — the cartridge seated in the slot, which is also what
     /// `set_panel` starts with. A no-op before `set_panel`; `runner`'s two
     /// animation functions are the only callers.
-    /// Captura o backbuffer corrente (headless diagnostic): o que quer que
-    /// o último `present_*` tenha composto — modal incluído.
-    pub fn capture_screen_bmp(&mut self, path: &std::path::Path) -> Result<(), PlatformError> {
-        self.canvas
-            .read_pixels(None::<Rect>)
-            .and_then(|s| s.save_bmp(path))
-            .map_err(|e| PlatformError::Sdl(e.to_string()))
-    }
-
     pub fn set_cartridge_motion(&mut self, motion: Option<(f32, bool)>) {
         if let Some(panel) = &mut self.panel {
             panel.cartridge_motion = motion;

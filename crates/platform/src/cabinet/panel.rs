@@ -929,10 +929,7 @@ fn draw_facts(p: &mut Pen, panel: &ShelfPanelInfo, x: f32, y: f32, w: f32, limit
         let (value, unit) = i.nota.split_once(" / ").unwrap_or((&i.nota, ""));
         (i.icon, value, unit)
     });
-    let hltb = panel.hltb.as_ref().map(|h| {
-        let value = h.rows.first().map_or("", |r| r.text.as_str());
-        (h.icon, value, "")
-    });
+    let hltb = panel.hltb.as_ref().map(|h| (h.icon, h.time.as_str(), ""));
     stat_tile(p, x, y, half, "IGDB", igdb);
     stat_tile(p, x + half + 10.0, y, half, "HowLongToBeat", hltb);
 }

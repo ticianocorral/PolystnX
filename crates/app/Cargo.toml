@@ -29,7 +29,6 @@ libc = "0.2"
 polystnx-emulation = { path = "../emulation" }
 polystnx-platform = { path = "../platform" }
 polystnx-domain = { path = "../domain" }
-polystnx-ntsc = { path = "../ntsc" }
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true

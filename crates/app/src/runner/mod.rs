@@ -1,6 +1,6 @@
 //! The emulator run-loop, factored out of the `emu-run` binary so the unified
 //! `polystnx` binary can call it between selector visits. Presentation is fixed:
-//! RF NTSC + CRT-tube warp (see docs/fase-0.md).
+//! CRT-tube warp (see docs/fase-0.md).
 
 use polystnx_platform::tr;
 use std::collections::HashMap;
@@ -931,7 +931,7 @@ pub fn run_game(
     let mut text_slot: u8 = 1;
 
     // Sem filtro composto no PSX (plano §2): o frame do core vai direto
-    // para a tubo; o filtro do blargg é do irmão de SNES.
+    // para o tubo.
 
     let av = core.av_info();
     log::info!(
@@ -1754,24 +1754,6 @@ pub fn run_game(
                         note_slot,
                         text_slot,
                         &notes_meta,
-                    );
-                }
-                UiEvent::ToggleLid => {
-                    lid_open = !lid_open;
-                    // Como o console original: abrir a tampa PARA o leitor
-                    // (o jogo vê a bandeja abrir e para de ler; o disco para
-                    // de girar); fechar faz o disco girar de volta e o jogo
-                    // tenta recuperar o que estava lendo.
-                    drain_core!();
-                    let _ = core_tx.send(CoreCmd::TrayEject { ejected: lid_open });
-                    cab.set_drive(lid_open, true);
-                    cab.push_osd(
-                        &[if lid_open {
-                            tr!("LID OPEN — DRIVE STOPPED", "TAMPA ABERTA — LEITOR PARADO")
-                        } else {
-                            tr!("LID CLOSED — READING", "TAMPA FECHADA — LENDO")
-                        }],
-                        Duration::from_secs(2),
                     );
                 }
                 UiEvent::AnalogToggle(_) => {

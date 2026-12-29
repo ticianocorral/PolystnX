@@ -155,11 +155,7 @@ mod tests {
             }
         }
         let dat = polystnx_domain::NoIntroDat::load(&dest).unwrap();
-        // Chrono Trigger (USA)'s headerless CRC32 in this mirror.
-        assert_eq!(
-            dat.lookup("2D206BF7").map(|i| i.name.as_str()),
-            Some("Chrono Trigger (USA)")
-        );
+        assert_eq!(dat.lookup_serial("SLUS-00402"), Some("Tekken 3 (USA)"));
         let _ = std::fs::remove_file(&dest);
     }
 }

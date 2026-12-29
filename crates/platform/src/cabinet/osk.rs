@@ -232,11 +232,6 @@ impl Osk {
         self.shown = show;
     }
 
-    /// Visível agora? Quem desenha o campo só chama `draw` quando sim.
-    pub fn shown(&self) -> bool {
-        self.shown
-    }
-
     pub fn layer(&self) -> Layer {
         self.layer
     }

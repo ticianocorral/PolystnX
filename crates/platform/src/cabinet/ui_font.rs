@@ -387,48 +387,6 @@ impl Fonts {
         let top = mid - st.line_h() / 2.0;
         self.text(canvas, x, top, st, s)
     }
-
-    /// Centrado no retângulo nos dois eixos.
-    pub fn text_in(&mut self, canvas: &mut WindowCanvas, r: Rect, st: Ui, s: &str) -> f32 {
-        let w = measure(st, s);
-        let x = r.x() as f32 + (r.width() as f32 - w) / 2.0;
-        self.text_mid(canvas, x, r.y() as f32 + r.height() as f32 / 2.0, st, s)
-    }
-
-    /// Alinhado à direita em `right`, centrado em `mid`.
-    pub fn text_right(
-        &mut self,
-        canvas: &mut WindowCanvas,
-        right: f32,
-        mid: f32,
-        st: Ui,
-        s: &str,
-    ) -> f32 {
-        let w = measure(st, s);
-        self.text_mid(canvas, right - w, mid, st, s)
-    }
-
-    /// Texto quebrado em `max_w`, uma linha a cada `line_h` px (0 = normal).
-    /// Devolve o y logo abaixo da última linha.
-    #[allow(clippy::too_many_arguments)]
-    pub fn wrapped(
-        &mut self,
-        canvas: &mut WindowCanvas,
-        x: f32,
-        top: f32,
-        max_w: f32,
-        line_h: f32,
-        st: Ui,
-        s: &str,
-    ) -> f32 {
-        let lh = if line_h > 0.0 { line_h } else { st.line_h() };
-        let mut y = top;
-        for line in wrap(st, s, max_w) {
-            self.text_mid(canvas, x, y + lh / 2.0, st, &line);
-            y += lh;
-        }
-        y
-    }
 }
 
 #[cfg(test)]

@@ -155,8 +155,6 @@ pub enum CoreError {
     ApiMismatch { found: u32, expected: u32 },
     #[error("core rejected the ROM (retro_load_game returned false)")]
     LoadRejected,
-    #[error("core requires a real file path for this ROM but none was given")]
-    NeedsFullPath,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -365,16 +363,6 @@ impl Core {
         self.state.variables_dirty = true;
     }
 
-    /// Current value of a core option, if set.
-    pub fn variable(&self, key: &str) -> Option<&str> {
-        let k = CString::new(key).ok()?;
-        self.state
-            .variables
-            .iter()
-            .find(|(ek, _)| *ek == k)
-            .and_then(|(_, v)| v.to_str().ok())
-    }
-
     /// Every core option the core declared or the frontend set, as
     /// `(key, value)` pairs — diagnosis and the settings screen.
     pub fn variables(&self) -> Vec<(String, String)> {
@@ -456,14 +444,6 @@ impl Core {
 
     pub fn av_info(&self) -> AvInfo {
         self.state.av_info
-    }
-
-    pub fn av_info_dirty(&self) -> bool {
-        self.state.av_info_dirty
-    }
-
-    pub fn region(&mut self) -> c_uint {
-        self.enter(|api| unsafe { (api.retro_get_region)() })
     }
 
     /// Set one button on one port for the frames that follow.
@@ -572,28 +552,6 @@ impl Core {
         Some(self.enter(|_| unsafe { (cb.get_num_images)() }))
     }
 
-    /// Troca o disco no drive com a sessão viva (`SET_DISK_CONTROL_EXT`,
-    /// plano §6): ejeta o índice atual, insere `image` e reinicia pelo
-    /// `retro_load_game` do novo caminho. O core recusa se o jogo não
-    /// anunciou suporte a troca — o caller decide o fallback.
-    pub fn load_disc(&mut self, path: &Path) -> Result<(), CoreError> {
-        let c_path = CString::new(path.to_string_lossy().into_owned()).unwrap_or_default();
-        let info = retro_game_info {
-            path: c_path.as_ptr(),
-            data: ptr::null(),
-            size: 0,
-            meta: ptr::null(),
-        };
-        let ok = self.enter(|api| unsafe { (api.retro_load_game)(&info) });
-        if !ok {
-            self.loaded = false;
-            return Err(CoreError::LoadRejected);
-        }
-        self.loaded = true;
-        self.refresh_av_info();
-        Ok(())
-    }
-
     // --- core memory (battery SRAM, work RAM) ---------------------------
     /// Snapshot a core memory region. `id` is one of `MEMORY_*`.
     pub fn memory(&mut self, id: c_uint) -> Option<Vec<u8>> {
@@ -610,47 +568,9 @@ impl Core {
         Some(unsafe { std::slice::from_raw_parts(ptr as *const u8, size) }.to_vec())
     }
 
-    /// Run `f` against the live contents of a core memory region — no copy
-    /// (developer tools read this). `false` when
-    /// the region isn't available.
-    pub fn with_memory(&mut self, id: c_uint, f: impl FnOnce(&[u8])) -> bool {
-        let (ptr, size) = self.enter(|api| unsafe {
-            (
-                (api.retro_get_memory_data)(id),
-                (api.retro_get_memory_size)(id),
-            )
-        });
-        if ptr.is_null() || size == 0 {
-            return false;
-        }
-        // Safety: the core owns this buffer for the life of the loaded game;
-        // `f` must not retain the slice past the call (enforced by lifetime).
-        let live = unsafe { std::slice::from_raw_parts(ptr as *const u8, size) };
-        f(live);
-        true
-    }
-
     /// Copy `bytes` back into a core memory region (e.g. restore battery SRAM
     /// after `load_game`). Extra bytes are ignored; a short slice leaves the
     /// tail untouched. Returns the number of bytes written.
-    /// O ponteiro BRUTO da memória `id` e o tamanho — SEM cópia. Válido
-    /// enquanto o jogo carregado não muda (load/BootBios realocam:
-    /// re-consulte depois deles). A leitura na main só acontece com o
-    /// worker bloqueado no recv (entre o consumir o CoreOut e enviar o
-    /// próximo Run) — sem mutação concorrente.
-    pub fn memory_ptr(&mut self, id: c_uint) -> Option<(*const u8, usize)> {
-        let (ptr, size) = self.enter(|api| unsafe {
-            (
-                (api.retro_get_memory_data)(id),
-                (api.retro_get_memory_size)(id),
-            )
-        });
-        if ptr.is_null() || size == 0 {
-            return None;
-        }
-        Some((ptr as *const u8, size))
-    }
-
     pub fn write_memory(&mut self, id: c_uint, bytes: &[u8]) -> usize {
         let (ptr, size) = self.enter(|api| unsafe {
             (
@@ -669,10 +589,6 @@ impl Core {
     /// Battery-backed cartridge SRAM, if this game has any.
     pub fn sram(&mut self) -> Option<Vec<u8>> {
         self.memory(RETRO_MEMORY_SAVE_RAM)
-    }
-
-    pub fn load_sram(&mut self, bytes: &[u8]) -> usize {
-        self.write_memory(RETRO_MEMORY_SAVE_RAM, bytes)
     }
 
     /// Drop every cheat the core is currently tracking. Call once before the

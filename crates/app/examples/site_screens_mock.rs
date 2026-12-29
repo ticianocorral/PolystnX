@@ -123,22 +123,7 @@ fn main() -> anyhow::Result<()> {
         // Barras de mentira do homebrew, como o bloco real do app.
         let hltb = Some(polystnx_platform::HltbBars {
             icon: hltb_icon,
-            rows: vec![
-                ("história principal".to_string(), 45u64, (52u8, 124, 246)),
-                ("principal + extras".to_string(), 90, (86, 88, 204)),
-            ]
-            .into_iter()
-            .map(|(label, minutos, color)| polystnx_platform::HltbBar {
-                label,
-                text: if minutos >= 60 {
-                    format!("{}h {}min", minutos / 60, minutos % 60)
-                } else {
-                    format!("{minutos}min")
-                },
-                frac: minutos as f32 / 90.0,
-                color,
-            })
-            .collect(),
+            time: "45min".to_string(),
         });
 
         cab.set_shelf_panel(polystnx_platform::ShelfPanelInfo {

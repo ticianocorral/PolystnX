@@ -1,9 +1,9 @@
-//! No-Intro DAT parsing (plan §4.1): canonical ROM titles by CRC32. No
+//! No-Intro DAT parsing (plan §4.1): canonical game titles by serial. No
 //! network here — the app downloads the DAT itself when missing (setup
 //! screen, `polystnx_app::dat_update`, from the libretro-database mirror)
 //! or the user drops one at `polystnx_app::dirs::nointro_dat_path`.
-//! Entirely optional: without it, the catalog falls back to the SNES
-//! header's internal title or the file name, same as before.
+//! Entirely optional: without it, the catalog falls back to the embedded
+//! table or the file name.
 
 use crate::chd_disc::normalize_serial;
 use std::collections::HashMap;
@@ -22,34 +22,17 @@ pub enum NoIntroError {
     Parse(#[from] roxmltree::Error),
 }
 
-/// One game's entry: the canonical name every DAT has, plus whatever a
-/// richer DAT (TOSEC-style, or a Logiqx one with per-game extras) happens to
-/// also carry — all optional, since a plain No-Intro DAT usually has none of
-/// them (plan revision: "se o DAT tiver informacoes do jogo, preencher no
-/// painel" — conditional on the DAT actually having something beyond the
-/// name).
-#[derive(Debug, Clone, Default)]
-pub struct NoIntroGameInfo {
-    pub name: String,
-    pub description: Option<String>,
-    pub year: Option<String>,
-    pub publisher: Option<String>,
-    pub category: Option<String>,
-}
-
-/// Game info, keyed two ways: SNES-era lookup by the ROM's headerless CRC32
-/// in upper hex (e.g. `"05FBB855"`), and — what PSX discs use — the factory
-/// **serial** (`SLUS-00402`), which the Redump/libretro DATs carry per game
-/// and which is exactly the identity the disc scan already extracts.
+/// Canonical game names by factory **serial** (`SLUS-00402`), which the
+/// Redump/libretro DATs carry per game and which is exactly the identity the
+/// disc scan already extracts.
 pub struct NoIntroDat {
-    by_crc32: HashMap<String, NoIntroGameInfo>,
-    by_serial: HashMap<String, NoIntroGameInfo>,
+    by_serial: HashMap<String, String>,
     /// Índice pela **base** do serial: o DAT Redump registra variantes com
     /// sufixo (`SLUS-00923D` demo, `SLUS-00923GH` Greatest Hits), mas o
     /// `SYSTEM.CNF` do disco só carrega `SLUS-00923`. Primeiro registro com
     /// a mesma base vence (variantes com nomes diferentes são raras e
     /// indistinguíveis sem mais metadado).
-    by_serial_base: HashMap<String, NoIntroGameInfo>,
+    by_serial_base: HashMap<String, String>,
 }
 
 /// Child element of `<game>`, if present and non-empty, as plain text.
@@ -64,54 +47,39 @@ fn child_text<'a>(game: roxmltree::Node<'a, 'a>, tag: &str) -> Option<String> {
 
 impl NoIntroDat {
     /// Parse a No-Intro DAT: either the Logiqx `<datafile>` XML a
-    /// DAT-o-MATIC export produces (`<game name="...">` per title, one or
-    /// more `<rom crc="...">` children, plus whichever of
-    /// `<description>`/`<year>`/`<publisher>`/`<category>` the DAT happens
-    /// to include — all optional), or the clrmamepro text flavour the
-    /// libretro-database mirror serves (the setup screen's download source,
-    /// same data). Whatever the flavour, entries land keyed by the ROM's
-    /// headerless CRC32 in upper hex.
+    /// DAT-o-MATIC export produces (`<game name="...">` per title, with the
+    /// serial in a `<serial>` child or on its `<rom>`s), or the clrmamepro
+    /// text flavour the libretro-database mirror serves (the setup screen's
+    /// download source, same data).
     pub fn load(path: &Path) -> Result<Self, NoIntroError> {
         let text = fs::read_to_string(path).map_err(|source| NoIntroError::Read {
             path: path.display().to_string(),
             source,
         })?;
-        let (by_crc32, by_serial) = if text.trim_start().starts_with("clrmamepro") {
+        let by_serial = if text.trim_start().starts_with("clrmamepro") {
             parse_clrmamepro(&text)
         } else {
             let doc = roxmltree::Document::parse(&text)?;
-            let mut by_crc32 = HashMap::new();
             let mut by_serial = HashMap::new();
             for game in doc.descendants().filter(|n| n.has_tag_name("game")) {
                 let Some(name) = game.attribute("name") else {
                     continue;
                 };
-                let info = NoIntroGameInfo {
-                    name: name.to_string(),
-                    description: child_text(game, "description"),
-                    year: child_text(game, "year"),
-                    publisher: child_text(game, "publisher")
-                        .or_else(|| child_text(game, "manufacturer")),
-                    category: child_text(game, "category"),
-                };
                 if let Some(serial) = child_text(game, "serial") {
-                    insert_preferred(&mut by_serial, normalize_serial(&serial), info.clone());
+                    insert_preferred(&mut by_serial, normalize_serial(&serial), name);
                 }
                 for rom in game.children().filter(|n| n.has_tag_name("rom")) {
-                    if let Some(crc) = rom.attribute("crc") {
-                        by_crc32.insert(crc.to_ascii_uppercase(), info.clone());
-                    }
                     if let Some(serial) = rom.attribute("serial") {
-                        insert_preferred(&mut by_serial, normalize_serial(serial), info.clone());
+                        insert_preferred(&mut by_serial, normalize_serial(serial), name);
                     }
                 }
             }
-            (by_crc32, by_serial)
+            by_serial
         };
         // A base do serial alimenta o índice de variantes — vale para os
         // dois sabores de DAT, que chegam aqui no mesmo mapa.
-        let mut by_serial_base: HashMap<String, (usize, NoIntroGameInfo)> = HashMap::new();
-        for (serial, info) in &by_serial {
+        let mut by_serial_base: HashMap<&str, (usize, &str)> = HashMap::new();
+        for (serial, name) in &by_serial {
             let Some(base) = base_serial(serial) else {
                 continue;
             };
@@ -121,43 +89,37 @@ impl NoIntroDat {
                 // iguais, o serial mais curto — determinístico, diferente da
                 // ordem do HashMap.
                 Some((len, existing))
-                    if entry_rank(&existing.name) <= entry_rank(&info.name)
-                        && (entry_rank(&existing.name) != entry_rank(&info.name)
-                            || *len <= serial.len()) => {}
+                    if entry_rank(existing) <= entry_rank(name)
+                        && (entry_rank(existing) != entry_rank(name) || *len <= serial.len()) => {}
                 _ => {
-                    by_serial_base.insert(base.to_string(), (serial.len(), info.clone()));
+                    by_serial_base.insert(base, (serial.len(), name));
                 }
             }
         }
         let by_serial_base = by_serial_base
             .into_iter()
-            .map(|(k, (_, v))| (k, v))
+            .map(|(k, (_, v))| (k.to_string(), v.to_string()))
             .collect();
         log::info!(
-            "no-intro DAT: {} entradas por CRC, {} por serial, de {}",
-            by_crc32.len(),
+            "no-intro DAT: {} entradas por serial, de {}",
             by_serial.len(),
             path.display()
         );
         Ok(Self {
-            by_crc32,
             by_serial,
             by_serial_base,
         })
     }
 
-    pub fn lookup(&self, crc32: &str) -> Option<&NoIntroGameInfo> {
-        self.by_crc32.get(&crc32.to_ascii_uppercase())
-    }
-
     /// PSX: o serial de fábrica (`SLUS-00402`) — o que o scan do disco já
     /// extrai — casa direto com o `serial` que o DAT Redump carrega; sem
     /// entrada exata, pela base (`SLUS-00923` acha as variantes `…D`/`…GH`).
-    pub fn lookup_serial(&self, serial: &str) -> Option<&NoIntroGameInfo> {
+    pub fn lookup_serial(&self, serial: &str) -> Option<&str> {
         let serial = normalize_serial(serial);
         self.by_serial
             .get(&serial)
             .or_else(|| base_serial(&serial).and_then(|b| self.by_serial_base.get(b)))
+            .map(String::as_str)
     }
 }
 
@@ -198,15 +160,11 @@ fn entry_rank(name: &str) -> (usize, usize, usize) {
     (marked, parens, name.len())
 }
 
-fn insert_preferred(
-    map: &mut HashMap<String, NoIntroGameInfo>,
-    key: String,
-    info: NoIntroGameInfo,
-) {
-    match map.get(&key) {
-        Some(existing) if entry_rank(&existing.name) <= entry_rank(&info.name) => {}
+fn insert_preferred(map: &mut HashMap<String, String>, serial: String, name: &str) {
+    match map.get(&serial) {
+        Some(existing) if entry_rank(existing) <= entry_rank(name) => {}
         _ => {
-            map.insert(key, info);
+            map.insert(serial, name.to_string());
         }
     }
 }
@@ -214,57 +172,28 @@ fn insert_preferred(
 /// Parse clrmamepro text (what `libretro-database`'s `metadat/no-intro/`
 /// DATs — and the Redump `Sony - PlayStation` one the PSX app fetches —
 /// are): a `clrmamepro (` header, then one `game (` block per title
-/// carrying a quoted `name` (plus `serial`/`region` where the DAT has
-/// them), each with one `rom (` entry whose `crc XXXXXXXX` token is the CRC
-/// lookup key. Only what the lookups need is kept.
-fn parse_clrmamepro(
-    text: &str,
-) -> (
-    HashMap<String, NoIntroGameInfo>,
-    HashMap<String, NoIntroGameInfo>,
-) {
-    let mut by_crc32 = HashMap::new();
+/// carrying a quoted `name` and, on the block itself or inside its
+/// `rom (` entry, a `serial`. Only what the lookup needs is kept.
+fn parse_clrmamepro(text: &str) -> HashMap<String, String> {
     let mut by_serial = HashMap::new();
-    let mut game: Option<NoIntroGameInfo> = None;
+    let mut game: Option<String> = None;
     let mut in_rom = false;
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with("game (") {
-            game = Some(NoIntroGameInfo::default());
+            game = Some(String::new());
             in_rom = false;
             continue;
         }
         if line.starts_with("rom (") {
             in_rom = true;
         }
-        if let Some(info) = game.as_mut() {
-            if !in_rom {
+        if let Some(current) = game.as_mut() {
+            if let Some(serial) = clrmame_quoted(line, "serial") {
+                insert_preferred(&mut by_serial, normalize_serial(&serial), current);
+            } else if !in_rom {
                 if let Some(name) = clrmame_quoted(line, "name") {
-                    info.name = name;
-                } else if let Some(region) = clrmame_quoted(line, "region") {
-                    // A região vira o `category` quando o DAT não traz um —
-                    // é o que sobra de metadado para o painel do catálogo.
-                    if info.category.is_none() {
-                        info.category = Some(region);
-                    }
-                } else if let Some(serial) = clrmame_quoted(line, "serial") {
-                    insert_preferred(&mut by_serial, normalize_serial(&serial), info.clone());
-                }
-            }
-            if let Some(crc_start) = line.find("crc ") {
-                let crc: String = line[crc_start + 4..]
-                    .trim_start()
-                    .chars()
-                    .take_while(|c| !c.is_whitespace() && *c != ')')
-                    .collect();
-                if crc.len() == 8 {
-                    insert_preferred(&mut by_crc32, crc.to_ascii_uppercase(), info.clone());
-                }
-            }
-            // Serial dentro do `rom (...)` (o DAT Redump repete lá).
-            if in_rom {
-                if let Some(serial) = clrmame_quoted(line, "serial") {
-                    insert_preferred(&mut by_serial, normalize_serial(&serial), info.clone());
+                    *current = name;
                 }
             }
         }
@@ -276,7 +205,7 @@ fn parse_clrmamepro(
             }
         }
     }
-    (by_crc32, by_serial)
+    by_serial
 }
 
 #[cfg(test)]
@@ -299,21 +228,23 @@ mod tests {
     }
 
     #[test]
-    fn resolves_name_by_crc32_case_insensitively() {
+    fn xml_flavour_reads_the_serial_from_the_game_or_the_rom() {
         let path = write_dat(
             r#"<?xml version="1.0"?>
 <datafile>
-  <game name="Super Test World (World)">
-    <rom name="Super Test World (World).sfc" size="1048576" crc="deadbeef" md5="x" sha1="y"/>
+  <game name="Tekken 3 (USA)">
+    <serial>SLUS-00402</serial>
+    <rom name="Tekken 3 (USA).bin" size="1" crc="deadbeef" md5="x" sha1="y"/>
+  </game>
+  <game name="Wild Arms (USA)">
+    <rom name="Wild Arms (USA).bin" size="1" serial="SCUS-94608"/>
   </game>
 </datafile>"#,
         );
         let dat = NoIntroDat::load(&path).unwrap();
-        assert_eq!(
-            dat.lookup("DEADBEEF").map(|i| i.name.as_str()),
-            Some("Super Test World (World)")
-        );
-        assert!(dat.lookup("00000000").is_none());
+        assert_eq!(dat.lookup_serial("SLUS-00402"), Some("Tekken 3 (USA)"));
+        assert_eq!(dat.lookup_serial("SCUS-94608"), Some("Wild Arms (USA)"));
+        assert!(dat.lookup_serial("SCUS-00000").is_none());
         let _ = fs::remove_file(&path);
     }
 
@@ -323,75 +254,23 @@ mod tests {
     }
 
     #[test]
-    fn clrmamepro_flavour_parses_like_the_xml_one() {
+    fn clrmamepro_rom_line_does_not_overwrite_the_game_name() {
         let path = write_dat(
             r#"clrmamepro (
-	name "Nintendo - Super Nintendo Entertainment System"
-	description "Nintendo - Super Nintendo Entertainment System"
-	version "2026.08.01"
+	name "Sony - PlayStation"
 )
 
 game (
-	name "'96 Zenkoku Koukou Soccer Senshuken (Japan)"
-	region "Japan"
-	rom ( name "'96 Zenkoku Koukou Soccer Senshuken (Japan).sfc" size 1572864 crc 05FBB855 md5 3369347F7663B133CE445C1523B959B1F sha1 c0ffee )
-)
-
-game (
-	name "Bayou Billy (USA)"
-	rom ( name "Bayou Billy (USA).sfc" size 262144 crc deadbeef )
+	name "Wild Arms (USA)"
+	rom (
+		name "Wild Arms (USA).bin"
+		serial "SCUS-94608"
+	)
 )
 "#,
         );
         let dat = NoIntroDat::load(&path).unwrap();
-        assert_eq!(
-            dat.lookup("05fbb855").map(|i| i.name.as_str()),
-            Some("'96 Zenkoku Koukou Soccer Senshuken (Japan)")
-        );
-        assert_eq!(
-            dat.lookup("DEADBEEF").map(|i| i.name.as_str()),
-            Some("Bayou Billy (USA)")
-        );
-        // The rom line's own `name "..."` must not overwrite the game's.
-        assert_ne!(
-            dat.lookup("DEADBEEF").map(|i| i.name.as_str()),
-            Some("Bayou Billy (USA).sfc")
-        );
-        assert!(dat.lookup("00000000").is_none());
-        let _ = fs::remove_file(&path);
-    }
-
-    #[test]
-    fn optional_extras_are_read_when_present_and_absent_otherwise() {
-        let path = write_dat(
-            r#"<?xml version="1.0"?>
-<datafile>
-  <game name="Rich Game (World)">
-    <description>A game with extras</description>
-    <year>1994</year>
-    <publisher>Acme Software</publisher>
-    <category>Platform</category>
-    <rom name="Rich Game (World).sfc" size="1048576" crc="AAAAAAAA" md5="x" sha1="y"/>
-  </game>
-  <game name="Plain Game (World)">
-    <rom name="Plain Game (World).sfc" size="1048576" crc="BBBBBBBB" md5="x" sha1="y"/>
-  </game>
-</datafile>"#,
-        );
-        let dat = NoIntroDat::load(&path).unwrap();
-
-        let rich = dat.lookup("aaaaaaaa").unwrap();
-        assert_eq!(rich.description.as_deref(), Some("A game with extras"));
-        assert_eq!(rich.year.as_deref(), Some("1994"));
-        assert_eq!(rich.publisher.as_deref(), Some("Acme Software"));
-        assert_eq!(rich.category.as_deref(), Some("Platform"));
-
-        let plain = dat.lookup("bbbbbbbb").unwrap();
-        assert!(plain.description.is_none());
-        assert!(plain.year.is_none());
-        assert!(plain.publisher.is_none());
-        assert!(plain.category.is_none());
-
+        assert_eq!(dat.lookup_serial("SCUS-94608"), Some("Wild Arms (USA)"));
         let _ = fs::remove_file(&path);
     }
 
@@ -411,14 +290,8 @@ game (
 "#,
         );
         let dat = NoIntroDat::load(&path).unwrap();
-        assert_eq!(
-            dat.lookup_serial("SLUS-00402").map(|i| i.name.as_str()),
-            Some("Tekken 3 (USA)")
-        );
-        assert_eq!(
-            dat.lookup_serial("slus_004.02").map(|i| i.name.as_str()),
-            Some("Tekken 3 (USA)")
-        );
+        assert_eq!(dat.lookup_serial("SLUS-00402"), Some("Tekken 3 (USA)"));
+        assert_eq!(dat.lookup_serial("slus_004.02"), Some("Tekken 3 (USA)"));
         assert!(dat.lookup_serial("SCUS-00000").is_none());
         let _ = fs::remove_file(&path);
     }
@@ -448,12 +321,12 @@ game (
         );
         let dat = NoIntroDat::load(&path).unwrap();
         assert_eq!(
-            dat.lookup_serial("SLUS-00923").map(|i| i.name.as_str()),
+            dat.lookup_serial("SLUS-00923"),
             Some("Resident Evil 3 - Nemesis (USA, Canada)")
         );
         // Exato continua vencendo a base.
         assert_eq!(
-            dat.lookup_serial("SLUS-00923GH").map(|i| i.name.as_str()),
+            dat.lookup_serial("SLUS-00923GH"),
             Some("Resident Evil 3 - Nemesis (USA, Canada) (GH)")
         );
         assert_eq!(base_serial("SLUS-00923"), Some("SLUS-00923"));
@@ -485,7 +358,7 @@ game (
         );
         let dat = NoIntroDat::load(&path).unwrap();
         assert_eq!(
-            dat.lookup_serial("SCUS-94204").map(|i| i.name.as_str()),
+            dat.lookup_serial("SCUS-94204"),
             Some("Spawn - The Eternal (USA)")
         );
         let _ = fs::remove_file(&path);

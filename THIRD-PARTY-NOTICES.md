@@ -27,13 +27,6 @@ zlib/deflate do formato.
 
 A camada de plataforma usa [SDL3](https://www.libsdl.org/), sob a licença zlib.
 
-## snes_ntsc (LGPL v2.1+) — presente, sem consumidor
-
-`crates/ntsc/vendor/snes_ntsc/` contém `snes_ntsc` 0.2.2 de Shay Green (blargg),
-herdado do irmão de SNES (LGPL v2.1+). O PSX nasce **sem** filtro composto
-(plano §2) — o crate compila, mas nenhum frame passa por ele. Removê-lo do
-workspace é limpeza futura; enquanto estiver lá, o aviso LGPL fica.
-
 ## libretro-database — pasta `cht` (Fase 4, revisão)
 
 `crates/domain/src/cheats_data.txt` embute a pasta `cht` inteira do
@@ -60,43 +53,6 @@ foi gerado, prova de que não é uma cópia opaca).
 > [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 > Copyright dos respectivos colaboradores do projeto libretro.
 > `crates/domain/src/cheats_data.txt` é distribuído sob os mesmos termos.
-
-## TOSEC — ano/editora embutidos (Fase 4, revisão)
-
-`crates/domain/src/tosec_data.txt` embute um recorte do datfile SNES
-"Games" do [TOSEC](https://www.tosecdev.org/) (The Old School Emulation
-Center), gerado por `scripts/gen_tosec_data.py`. Só duas informações são
-guardadas por CRC32: **ano** e **editora** — extraídas do nome que o
-TOSEC dá a cada jogo (o formato usa parênteses, ex.
-`"Chrono Trigger (1995)(Square)(US)"`), não copiadas do dat de outra
-forma. O TOSEC não tem campos `<year>`/`<publisher>` próprios como um dat
-Logiqx/No-Intro — o nome catalogado É a única fonte dessas duas datas.
-
-Diferente da base de cheats acima, o TOSEC **não publica uma licença
-explícita** para o conteúdo dos seus datfiles (o GPL mencionado no site é
-da ferramenta de CMS Joomla, não dos dados). Por isso, só os dois fatos
-nus (um ano, um nome de editora) são embutidos — nunca o nome catalogado
-do TOSEC nem sua descrição completa; o título mostrado na estante e no
-painel do app continua vindo do cabeçalho da própria ROM ou de um DAT
-No-Intro opcional, exatamente como antes. Um DAT No-Intro do usuário, se
-carregado, sempre tem prioridade sobre esse ano/editora embutido quando
-os dois concordam em ter a mesma informação (`catalog.rs::info_lines`).
-
-**Cobertura ampliada via DAT-o-MATIC (No-Intro), sem embutir nada dele.**
-Um dump específico (ex. uma revisão "(Rev 1)") às vezes não bate com
-nenhuma entrada catalogada pelo TOSEC por CRC32, mesmo quando o TOSEC
-claramente conhece o jogo sob outro dump. `scripts/gen_tosec_data.py`
-aceita opcionalmente o dat oficial do SNES do
-[No-Intro](https://datomatic.no-intro.org/) (baixado manualmente pelo
-site — sem link direto, mesma situação de sempre) só para ler a relação
-`id`/`cloneofid` de cada `<game>` — "estes CRC32s são revisões/regiões do
-mesmo jogo" — e propagar o ano/editora já extraído do TOSEC para outros
-CRC32s da mesma família que o TOSEC não catalogou sozinho. Nenhum nome,
-descrição ou outro texto do No-Intro é lido para o arquivo final; o valor
-gravado continua sendo 100% o ano/editora que o TOSEC forneceu para
-algum membro da família, só aplicado a mais hashes.
-
-
 
 ## Efeitos sonoros do console (Pixabay)
 

@@ -1,5 +1,4 @@
-//! Infos do jogo por chave — a tabela única embutida do app (o mesmo
-//! molde de `psx.rs`/`tosec.rs`/`hltb.rs`, agora unificados): nome
+//! Infos do jogo por chave — a tabela única embutida do app: nome
 //! canônico, lançamento, editora, região, nota (IGDB) e os tempos do
 //! HowLongToBeat. Gerada por `scripts/gen_infos_data.py`; nada de rede ou
 //! DAT em runtime — o usuário instala o app, solta a ROM e as infos estão

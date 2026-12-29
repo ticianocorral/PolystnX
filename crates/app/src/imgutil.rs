@@ -36,16 +36,6 @@ pub fn decode_limited(bytes: &[u8], max_side: u32) -> ImageResult<DynamicImage> 
     reader.decode()
 }
 
-/// Só confere as dimensões declaradas de uma imagem em memória (sem
-/// decodificar os pixels): `true` se cabe em `max_side`.
-pub fn fits(bytes: &[u8], max_side: u32) -> bool {
-    ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok())
-        .is_some_and(|(w, h)| w <= max_side && h <= max_side)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,9 +51,9 @@ mod tests {
 
     #[test]
     fn oversized_images_are_refused() {
-        assert!(fits(&png(64, 64), TETO));
-        assert!(!fits(&png(600, 10), TETO));
-        assert!(!fits(b"not an image", TETO));
+        assert!(decode_limited(&png(64, 64), TETO).is_ok());
+        assert!(decode_limited(&png(600, 10), TETO).is_err());
+        assert!(decode_limited(b"not an image", TETO).is_err());
 
         let dir = std::env::temp_dir().join(format!("polystnx-img-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

@@ -39,7 +39,7 @@ pub enum RenameOutcome {
 /// região), depois a tabela embutida. `None` = nenhuma fonte conhece.
 fn canonical_name(dat: Option<&NoIntroDat>, serial: &str) -> Option<String> {
     dat.and_then(|d| d.lookup_serial(serial))
-        .map(|i| i.name.clone())
+        .map(str::to_string)
         .or_else(|| infos::lookup(serial).map(|i| i.name.clone()))
 }
 

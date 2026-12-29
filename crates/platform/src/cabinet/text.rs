@@ -37,38 +37,6 @@ pub(super) fn atlas_char(ch: char) -> char {
     }
 }
 
-/// Line-count math shared by [`Cabinet::text_wrapped`]'s layout and
-/// [`Cabinet::wrapped_height`]. Mirrors the wrap loop: greedy word packing into
-/// `cols` chars, hard-splitting any word longer than a line.
-pub(super) fn wrapped_height(max_w: u32, scale: u32, s: &str) -> i32 {
-    let cols = (max_w / (GLYPH_W * scale)).max(1) as usize;
-    let row = (GLYPH_H * scale) as i32;
-    let mut lines = 0i32;
-    let mut len = 0usize;
-    let mut open = false;
-    for word in s.split_whitespace() {
-        let word_len = word.chars().count();
-        if open && len + 1 + word_len > cols {
-            lines += 1;
-            len = 0;
-            open = false;
-        }
-        if open {
-            len += 1;
-        }
-        len += word_len;
-        open = true;
-        while len > cols {
-            lines += 1;
-            len -= cols;
-        }
-    }
-    if open {
-        lines += 1;
-    }
-    lines * (row + 2)
-}
-
 /// Rasterize the covered Unicode range once into one wide texture strip —
 /// each cell holds one anti-aliased glyph (alpha = the crate's per-pixel
 /// intensity, RGB left white so every draw call tints it via

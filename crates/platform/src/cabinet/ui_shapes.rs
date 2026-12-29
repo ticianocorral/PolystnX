@@ -103,36 +103,6 @@ fn shape_row(canvas: &mut WindowCanvas, s: &Shape, py: i32, c: (u8, u8, u8, u8),
     }
 }
 
-/// Uma linha de pixel de `l` a `rr`, com cobertura parcial nas pontas.
-/// `l`, `rr` e `py` em pixels físicos (o canvas em escala `k`).
-pub(crate) fn row(
-    canvas: &mut WindowCanvas,
-    py: i32,
-    l: f32,
-    rr: f32,
-    c: (u8, u8, u8, u8),
-    k: f32,
-) {
-    canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
-    let px = |x: f32, w: f32| FRect::new(x / k, py as f32 / k, w / k, 1.0 / k);
-    let li = l.ceil();
-    let ri = rr.floor();
-    if ri > li {
-        canvas.set_draw_color(Color::RGBA(c.0, c.1, c.2, c.3));
-        let _ = canvas.fill_rect(px(li, ri - li));
-    }
-    let lf = li - l;
-    if lf > 0.01 {
-        canvas.set_draw_color(Color::RGBA(c.0, c.1, c.2, (c.3 as f32 * lf) as u8));
-        let _ = canvas.fill_rect(px(li - 1.0, 1.0));
-    }
-    let rf = rr - ri;
-    if rf > 0.01 && ri >= li {
-        canvas.set_draw_color(Color::RGBA(c.0, c.1, c.2, (c.3 as f32 * rf) as u8));
-        let _ = canvas.fill_rect(px(ri, 1.0));
-    }
-}
-
 /// A escala do canvas (2 em tela Retina): as formas são calculadas linha
 /// a linha em pixels físicos.
 fn dpi(canvas: &WindowCanvas) -> f32 {

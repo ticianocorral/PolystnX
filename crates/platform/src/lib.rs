@@ -10,10 +10,10 @@ pub mod tr;
 
 pub use audio::AudioOut;
 pub use cabinet::{
-    kit, ui_font::Ui, Cabinet, CardEntry, CardSaveRow, CardsView, FrameRef, HltbBar, HltbBars,
-    IgdbSection, ModalBackdrop, Osk, OskOutcome, PadFocus, PanelButton, PanelSection, Picture,
-    PixelFormat, Screen, SettingsButton, SettingsPanelInfo, ShelfButton, ShelfPanelInfo, TextField,
-    TvControl, TvPower, TvSound, TvSpeaker, UpdateArrow, WindowButton, BRAND,
+    kit, ui_font::Ui, Cabinet, CardEntry, CardSaveRow, CardsView, FrameRef, HltbBars, IgdbSection,
+    ModalBackdrop, Osk, OskOutcome, PadFocus, PanelButton, PanelSection, Picture, PixelFormat,
+    Screen, SettingsButton, SettingsPanelInfo, ShelfButton, ShelfPanelInfo, TextField, TvControl,
+    TvPower, TvSound, TvSpeaker, UpdateArrow, WindowButton, BRAND,
 };
 pub use input::{Input, KeyMap, PadButton, PadInput, PadMap, UiEvent, MAX_PORTS};
 // The SDL gamepad button enum, for callers that hold a captured press
@@ -232,7 +232,6 @@ enum KonamiFeed {
 /// Um controle ligado, como a tela de controles o mostra.
 #[derive(Debug, Clone)]
 pub struct GamepadInfo {
-    pub name: String,
     pub family: PadFamily,
 }
 
@@ -1294,7 +1293,6 @@ impl Platform {
     pub fn gamepad_slots(&self) -> Vec<GamepadInfo> {
         use sdl3::gamepad::GamepadType as T;
         let info = |(_, pad): &(JoystickId, Gamepad)| GamepadInfo {
-            name: pad.name().unwrap_or_default(),
             family: match pad.r#type() {
                 T::Xbox360 | T::XboxOne => PadFamily::Xbox,
                 T::PS3 | T::PS4 | T::PS5 => PadFamily::PlayStation,

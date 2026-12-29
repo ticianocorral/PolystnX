@@ -318,17 +318,6 @@ impl<'a> Pen<'a> {
         }
     }
 
-    /// A imagem inteira esticada na caixa, multiplicada por uma cor.
-    pub fn image_tinted(&mut self, id: u64, b: Box4, c: Rgb, a: f32) {
-        let dst = self.hit(b);
-        let alpha = self.alpha * a;
-        if let Some(img) = self.images.get(&id) {
-            let f = |v: u8| v as f32 / 255.0;
-            let c = FColor::RGBA(f(c.0), f(c.1), f(c.2), alpha);
-            img.copy_tinted(self.canvas, (0, 0, img.w, img.h), dst, c);
-        }
-    }
-
     /// Um pedaço da imagem (em frações 0..1) esticado na caixa.
     pub fn image_part(&mut self, id: u64, part: Box4, b: Box4) {
         let dst = self.hit(b);

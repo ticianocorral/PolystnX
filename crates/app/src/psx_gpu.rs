@@ -60,11 +60,6 @@ impl Font {
     pub fn cell(self) -> i32 {
         get_raster_width(self.weight(), self.height()) as i32
     }
-
-    /// Altura de uma linha de texto.
-    pub fn line(self) -> i32 {
-        self.height().val() as i32
-    }
 }
 
 /// O quadro: `w * h` pixels RGBA (alpha sempre 255).

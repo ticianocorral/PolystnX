@@ -673,7 +673,6 @@ fn run_loop(plat: &mut Platform, cab: &mut Cabinet, notes_dir: &Path, loader: &m
                 Some(ShelfButton::Back) if st.viewing => st.viewing = false,
                 Some(ShelfButton::Back) => return Pick::Back,
                 Some(ShelfButton::Settings) => return Pick::Settings,
-                Some(ShelfButton::Refresh) => return Pick::Refresh,
                 Some(_) => {}
                 None => {
                     if let Some((_, at)) = shelf::glass_point(cab, (x, y)) {

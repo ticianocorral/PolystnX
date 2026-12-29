@@ -211,10 +211,6 @@ impl Poly {
         })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }

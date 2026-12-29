@@ -157,8 +157,6 @@ pub enum UiEvent {
         photo: bool,
         forward: bool,
     },
-    /// OPEN: abrir/fechar a tampa translúcida (sem desligar).
-    ToggleLid,
     /// Clique no botão ANALOG da entrada 1 — alterna o modo do controle
     /// (analógico + vibração, o LED vermelho vira verde).
     AnalogToggle(u8),

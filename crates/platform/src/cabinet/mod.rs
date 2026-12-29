@@ -3,8 +3,7 @@
 //! frame through a barrel-distorted CRT mesh, the selector as flat 2D (rects,
 //! bitmap text, letterboxed images). The cabinet furniture (the chamfer ring
 //! from the window edge down to the glass) is redrawn every frame so nothing
-//! ever recreates the window. NTSC colour bleed is applied upstream
-//! (`polystnx-ntsc`).
+//! ever recreates the window.
 
 use crate::tr;
 use std::collections::HashMap;
@@ -247,21 +246,8 @@ pub struct Cabinet {
     /// Clickable buttons on the settings panel drawn last frame —
     /// `hit_settings_button` scans this.
     settings_buttons: Vec<(SettingsButton, Rect)>,
-    /// The audio subsystem handle, for the ambient static hiss (plan
-    /// revision: "som de chiado de tv fora do ar") — the hiss engine itself
-    /// lives here because `present_static` is where "TV fora do ar" happens.
+    /// The audio subsystem handle, for the foley stream.
     audio: AudioSubsystem,
-    /// Whether the ambient hiss should play at all — the settings toggle,
-    /// off by default. App-side gate; `present_static` only queues while
-    /// this is set.
-    static_hiss: bool,
-    /// The open hiss stream, kept across frames (idle loops at 60fps);
-    /// `None` until the first hissing static frame after the toggle turns
-    /// on.
-    hiss: Option<AudioOut>,
-    /// XORSHIFT state for the hiss samples — same generator the power
-    /// bursts use, so the texture of the noise matches.
-    hiss_rng: u32,
     /// The idle screen's core-download prompt (plan revision): `Some(label)`
     /// draws a warning plus this button in the idle panel — the label is the
     /// app's own live status ("Baixar núcleo" / progress text). `None`
@@ -560,10 +546,6 @@ pub enum ShelfButton {
     ToggleFavorite,
     /// "Criar .poly": junta disco, arte, manual e infos num arquivo só.
     CreatePoly,
-    /// "Atualizar" (plan revision: "adicionar opção de atualizar a estante
-    /// para buscar jogos novos sem precisar abrir e fechar o app") —
-    /// re-scan `roms/` and rebuild the shelf.
-    Refresh,
 }
 
 /// A clickable spot on the settings screen's flat panel (plan revision: "a
@@ -793,28 +775,13 @@ struct PanelInfo {
     card_motion: Option<(f32, bool)>,
 }
 
-/// Uma barra do bloco HowLongToBeat do painel — o rótulo dim em cima
-/// ("história principal") e a barra colorida com o tempo dentro, largura
-/// proporcional ao duration (`frac` 0..1 contra o maior tempo do jogo; o
-/// desenho impõe um mínimo visível).
-#[derive(Clone)]
-pub struct HltbBar {
-    pub label: String,
-    /// O tempo formatado ("1h 59min") — escrito dentro da barra quando
-    /// cabe, logo depois dela quando não cabe.
-    pub text: String,
-    pub frac: f32,
-    pub color: (u8, u8, u8),
-}
-
-/// O bloco HowLongToBeat da aba informações — as 4 barras de tempo (como o
-/// card do site: história, + extras, completista, todos os estilos) sob um
-/// cabeçalho com o ícone "H". `icon` é a textura registrada pelo caller via
+/// O bloco HowLongToBeat da aba informações: o tempo já formatado
+/// ("1h 59min"). `icon` é a textura registrada pelo caller via
 /// `Cabinet::set_image`; sem ela o cabeçalho fica só com o texto.
 #[derive(Clone)]
 pub struct HltbBars {
     pub icon: u64,
-    pub rows: Vec<HltbBar>,
+    pub time: String,
 }
 
 /// A seção de nota da IGDB na aba informações — cabeçalho com a logo e o
@@ -1237,8 +1204,6 @@ impl Cabinet {
             idle_core_prompt: None,
             dev_mode: false,
             core_status: None,
-            static_hiss: false,
-            hiss: None,
             foley_busy_at: Instant::now(),
             tv_power: None,
             tube: Tube::new(),
@@ -1254,7 +1219,6 @@ impl Cabinet {
             tv_power_buttons: None,
             dead_glass: None,
             collapse_snap: None,
-            hiss_rng: 0x2545_f491,
             foley: None,
             cd_noise: None,
             ch3_until: None,
@@ -1296,89 +1260,6 @@ impl Screen<'_> {
     pub fn fill(&mut self, x: i32, y: i32, w: u32, h: u32, c: (u8, u8, u8, u8)) {
         self.canvas.set_draw_color(Color::RGBA(c.0, c.1, c.2, c.3));
         let _ = self.canvas.fill_rect(Rect::new(x, y, w, h));
-    }
-
-    /// A small filled five-point star centred on (cx, cy) — the favorite
-    /// marker (plan revision: "o icone de favorito coloca uma estrela
-    /// vermelha"). The font atlas has no star glyph, so it's a polygon: ten
-    /// points alternating outer/inner radius, filled as a fan.
-    pub fn star(&mut self, cx: i32, cy: i32, r: u32, c: (u8, u8, u8)) {
-        let (cxf, cyf, rf) = (cx as f32, cy as f32, r as f32);
-        let point = |k: usize| {
-            let radius = if k.is_multiple_of(2) { rf } else { rf * 0.45 };
-            let angle = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
-            sdl3::render::FPoint::new(cxf + radius * angle.cos(), cyf + radius * angle.sin())
-        };
-        let vtx = |p: sdl3::render::FPoint| Vertex {
-            position: p,
-            color: FColor::RGBA(
-                c.0 as f32 / 255.0,
-                c.1 as f32 / 255.0,
-                c.2 as f32 / 255.0,
-                1.0,
-            ),
-            tex_coord: sdl3::render::FPoint::new(0.0, 0.0),
-        };
-        let mut verts = vec![vtx(sdl3::render::FPoint::new(cxf, cyf))];
-        for k in 0..10 {
-            verts.push(vtx(point(k)));
-        }
-        let mut indices = Vec::with_capacity(30);
-        for k in 1..=10 {
-            indices.extend_from_slice(&[0, k, k % 10 + 1]);
-        }
-        let _ = self
-            .canvas
-            .render_geometry(&verts, None::<&Texture>, &indices[..]);
-    }
-
-    /// Uma elipse cheia centrada em (cx, cy) — os botões redondos do
-    /// controle desenhado na tela de controles.
-    pub fn ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, c: (u8, u8, u8, u8)) {
-        const SEG: usize = 40;
-        let color = FColor::RGBA(
-            c.0 as f32 / 255.0,
-            c.1 as f32 / 255.0,
-            c.2 as f32 / 255.0,
-            c.3 as f32 / 255.0,
-        );
-        let vtx = |x: f32, y: f32| Vertex {
-            position: sdl3::render::FPoint::new(x, y),
-            color,
-            tex_coord: sdl3::render::FPoint::new(0.0, 0.0),
-        };
-        let mut verts = Vec::with_capacity(SEG + 1);
-        verts.push(vtx(cx, cy));
-        for k in 0..SEG {
-            let t = k as f32 / SEG as f32 * std::f32::consts::TAU;
-            verts.push(vtx(cx + rx * t.cos(), cy + ry * t.sin()));
-        }
-        let mut indices = Vec::with_capacity(SEG * 3);
-        for k in 1..=SEG as i32 {
-            indices.extend_from_slice(&[0, k, k % SEG as i32 + 1]);
-        }
-        let _ = self
-            .canvas
-            .render_geometry(&verts, None::<&Texture>, &indices[..]);
-    }
-
-    /// Um quadrilátero cheio, de cantos livres (sentido horário) — a
-    /// etiqueta de papel torta do cartucho genérico.
-    pub fn quad(&mut self, pts: [(f32, f32); 4], c: (u8, u8, u8, u8)) {
-        let color = FColor::RGBA(
-            c.0 as f32 / 255.0,
-            c.1 as f32 / 255.0,
-            c.2 as f32 / 255.0,
-            c.3 as f32 / 255.0,
-        );
-        let verts = pts.map(|(x, y)| Vertex {
-            position: sdl3::render::FPoint::new(x, y),
-            color,
-            tex_coord: sdl3::render::FPoint::new(0.0, 0.0),
-        });
-        let _ = self
-            .canvas
-            .render_geometry(&verts, None::<&Texture>, &[0, 1, 2, 0, 2, 3][..]);
     }
 
     /// `s` escrito à mão: a linha corre inclinada `slope` (px por px) a
@@ -1453,80 +1334,6 @@ impl Screen<'_> {
         self.fill(x + w as i32 - t, y, thick, h, c);
     }
 
-    /// Texto Inter com o topo da linha em `top` (`line-height: normal`).
-    pub fn ui(&mut self, x: f32, top: f32, st: ui_font::Ui, s: &str) -> f32 {
-        self.font.text(self.canvas, x, top, st, s)
-    }
-
-    /// Texto Inter centrado na vertical em `mid`.
-    pub fn ui_mid(&mut self, x: f32, mid: f32, st: ui_font::Ui, s: &str) -> f32 {
-        self.font.text_mid(self.canvas, x, mid, st, s)
-    }
-
-    /// Texto Inter com a linha de base em `baseline` (o `y` de um `<text>`
-    /// de SVG).
-    pub fn ui_baseline(&mut self, x: f32, baseline: f32, st: ui_font::Ui, s: &str) -> f32 {
-        self.font.draw_baseline(self.canvas, x, baseline, st, s)
-    }
-
-    /// Uma linha de pixel `py` de `l` a `r`, com as pontas anti-serrilhadas
-    /// — para formas que o desenho monta linha a linha.
-    pub fn hspan(&mut self, py: i32, l: f32, r: f32, c: (u8, u8, u8, u8)) {
-        ui_shapes::row(self.canvas, py, l, r, c, 1.0);
-    }
-
-    /// Traço com pontas redondas (poli-linhas), espessura `w`.
-    pub fn stroke(&mut self, lines: &[Vec<(f32, f32)>], w: f32, c: (u8, u8, u8)) {
-        ui_shapes::stroke(self.canvas, lines, w, c);
-    }
-
-    /// Texto Inter centrado no retângulo.
-    pub fn ui_in(&mut self, r: (i32, i32, u32, u32), st: ui_font::Ui, s: &str) -> f32 {
-        self.font
-            .text_in(self.canvas, Rect::new(r.0, r.1, r.2, r.3), st, s)
-    }
-
-    /// Texto Inter alinhado à direita em `right`, centrado em `mid`.
-    pub fn ui_right(&mut self, right: f32, mid: f32, st: ui_font::Ui, s: &str) -> f32 {
-        self.font.text_right(self.canvas, right, mid, st, s)
-    }
-
-    /// Texto Inter quebrado em `max_w`; devolve o y abaixo da última linha.
-    pub fn ui_wrapped(
-        &mut self,
-        x: f32,
-        top: f32,
-        max_w: f32,
-        line_h: f32,
-        st: ui_font::Ui,
-        s: &str,
-    ) -> f32 {
-        self.font.wrapped(self.canvas, x, top, max_w, line_h, st, s)
-    }
-
-    /// Retângulo de cantos arredondados (anti-serrilhado por linha).
-    pub fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: (u8, u8, u8, u8)) {
-        ui_shapes::round_rect(self.canvas, x, y, w, h, r, c);
-    }
-
-    /// Círculo cheio.
-    pub fn disc(&mut self, cx: f32, cy: f32, r: f32, c: (u8, u8, u8, u8)) {
-        ui_shapes::round_rect(self.canvas, cx - r, cy - r, r * 2.0, r * 2.0, r, c);
-    }
-
-    /// Faixa com degradê vertical de `top` a `bottom`.
-    pub fn vgradient(
-        &mut self,
-        x: i32,
-        y: i32,
-        w: u32,
-        h: u32,
-        top: (u8, u8, u8),
-        bottom: (u8, u8, u8),
-    ) {
-        ui_shapes::vgradient(self.canvas, x, y, w, h, top, bottom);
-    }
-
     /// Draw `s` at `(x, y)`, `scale`x the glyph cell. Returns the advance width.
     pub fn text(&mut self, x: i32, y: i32, scale: u32, c: (u8, u8, u8), s: &str) -> i32 {
         self.font.set_color_mod(c.0, c.1, c.2);
@@ -1542,70 +1349,6 @@ impl Screen<'_> {
             pen += cell;
         }
         pen - x
-    }
-
-    /// Word-wrap `s` into `max_w`, returning the y past the last line.
-    pub fn text_wrapped(
-        &mut self,
-        x: i32,
-        y: i32,
-        max_w: u32,
-        scale: u32,
-        c: (u8, u8, u8),
-        s: &str,
-    ) -> i32 {
-        let cols = (max_w / (GLYPH_W * scale)).max(1) as usize;
-        let row = (GLYPH_H * scale) as i32;
-        let mut line = String::new();
-        let mut line_len = 0usize;
-        let mut cy = y;
-        for word in s.split_whitespace() {
-            let word_len = word.chars().count();
-            if !line.is_empty() && line_len + 1 + word_len > cols {
-                self.text(x, cy, scale, c, &line);
-                cy += row + 2;
-                line.clear();
-                line_len = 0;
-            }
-            if !line.is_empty() {
-                line.push(' ');
-                line_len += 1;
-            }
-            line.push_str(word);
-            line_len += word_len;
-            // `.chars()` (not `split_at`, byte-indexed): a wrap point that
-            // fell mid-character would panic on any accented/multi-byte word.
-            while line_len > cols {
-                let head: String = line.chars().take(cols).collect();
-                let tail: String = line.chars().skip(cols).collect();
-                self.text(x, cy, scale, c, &head);
-                cy += row + 2;
-                line = tail;
-                line_len = line.chars().count();
-            }
-        }
-        if !line.is_empty() {
-            self.text(x, cy, scale, c, &line);
-            cy += row + 2;
-        }
-        cy
-    }
-
-    /// Height [`Screen::text_wrapped`] would take for `s`, without drawing.
-    pub fn wrapped_height(&self, max_w: u32, scale: u32, s: &str) -> i32 {
-        wrapped_height(max_w, scale, s)
-    }
-
-    /// Clip drawing to `rect`; `None` clears the clip.
-    pub fn clip(&mut self, rect: Option<(i32, i32, u32, u32)>) {
-        self.canvas.set_clip_rect(match rect {
-            Some((x, y, w, h)) => ClippingRect::Some(Rect::new(x, y, w, h)),
-            None => ClippingRect::None,
-        });
-    }
-
-    pub fn has_image(&self, id: u64) -> bool {
-        self.images.contains_key(&id)
     }
 
     /// A imagem `id` tem transparência de verdade (fundo vazado) — o gêmeo
@@ -1625,117 +1368,6 @@ impl Screen<'_> {
         let dh = (ih * scale).round() as i32;
         let dx = x + (bw as i32 - dw) / 2;
         let dy = y + (bh as i32 - dh) / 2;
-        img.copy_to(
-            self.canvas,
-            None,
-            Rect::new(dx, dy, dw.max(1) as u32, dh.max(1) as u32),
-        );
-    }
-
-    /// A arte preenchendo 100% do rect (`object-fit: cover`): escala pelo
-    /// maior fator e recorta o excesso, centrado na horizontal e com a
-    /// base no fundo do rect — a capa da estante sempre cheia no tile.
-    pub fn image_fill(&mut self, id: u64, x: i32, y: i32, bw: u32, bh: u32) {
-        let Some(img) = self.images.get(&id) else {
-            return;
-        };
-        let (iw, ih) = (img.w as f32, img.h as f32);
-        let scale = (bw as f32 / iw).max(bh as f32 / ih);
-        let dw = (iw * scale).round() as i32;
-        let dh = (ih * scale).round() as i32;
-        let dx = x + ((bw as i32 - dw) / 2);
-        let dy = y + (bh as i32 - dh); // base ancorada no fundo
-        self.canvas.set_clip_rect(Some(Rect::new(x, y, bw, bh)));
-        img.copy_to(
-            self.canvas,
-            None,
-            Rect::new(dx, dy, dw.max(1) as u32, dh.max(1) as u32),
-        );
-        self.canvas.set_clip_rect(None);
-    }
-
-    /// A página do leitor em MODO ZOOM: a página cabe na LARGURA do rect
-    /// (muito maior que o fit da área) e rola na VERTICAL com `pan`
-    /// (0.0 = topo, 1.0 = fim) — leitura de revista de verdade, roda da
-    /// roda do mouse para cima e para baixo.
-    pub fn image_scroll_v(&mut self, id: u64, rect: (i32, i32, u32, u32), pan: f32) {
-        let Some(img) = self.images.get(&id) else {
-            return;
-        };
-        let (rw, rh) = (rect.2 as f32, rect.3 as f32);
-        let aspect = img.w as f32 / img.h.max(1) as f32;
-        let dw = rw;
-        let dh = rw / aspect.max(0.0001);
-        let max_off = (dh - rh).max(0.0);
-        let dx = rect.0 as f32;
-        let dy = rect.1 as f32 - max_off * pan.clamp(0.0, 1.0);
-        self.canvas
-            .set_clip_rect(Some(Rect::new(rect.0, rect.1, rect.2, rect.3)));
-        img.copy_to(
-            self.canvas,
-            None,
-            Rect::new(
-                dx.round() as i32,
-                dy.round() as i32,
-                dw.max(1.0) as u32,
-                dh.max(1.0) as u32,
-            ),
-        );
-        self.canvas.set_clip_rect(None);
-    }
-
-    /// O tamanho do conteúdo da imagem `id` (sem as margens transparentes
-    /// da arte vazada) — a estante calcula o retângulo da capa antes de
-    /// desenhá-la, para o halo de seleção abraçar a capa.
-    pub fn image_content_size(&self, id: u64) -> Option<(u32, u32)> {
-        self.images
-            .get(&id)
-            .map(|i| (i.content.2.max(1), i.content.3.max(1)))
-    }
-
-    /// Como [`Screen::image_fit_bottom`], mas recortando as margens
-    /// transparentes da arte (o `content` da textura): a caixa 3D vazada
-    /// ocupa a mesma altura que uma capa chapada, em vez de encolher pelo
-    /// canvas vazio em volta. Devolve o retângulo efetivamente desenhado
-    /// (`None` se a imagem não existe) — a estante veste a capa por ele.
-    pub fn image_fit_content_bottom(
-        &mut self,
-        id: u64,
-        x: i32,
-        y: i32,
-        bw: u32,
-        bh: u32,
-    ) -> Option<Rect> {
-        let img = self.images.get(&id)?;
-        let (cx, cy, cw, ch) = img.content;
-        let (iw, ih) = (cw.max(1) as f32, ch.max(1) as f32);
-        let scale = (bw as f32 / iw).min(bh as f32 / ih);
-        let dw = ((iw * scale).round() as i32).max(1);
-        let dh = ((ih * scale).round() as i32).max(1);
-        let dst = Rect::new(
-            x + (bw as i32 - dw) / 2,
-            y + bh as i32 - dh,
-            dw as u32,
-            dh as u32,
-        );
-        let src = Rect::new(cx as i32, cy as i32, cw.max(1), ch.max(1));
-        img.copy_to(self.canvas, Some(src), dst);
-        Some(dst)
-    }
-
-    /// Como [`Screen::image_fit`], com a arte ancorada na BASE do rect —
-    /// para capa vazada (render 3D em ângulo, fundo transparente): a caixa
-    /// pousa com a base na prateleira em vez de flutuar centrada.
-    pub fn image_fit_bottom(&mut self, id: u64, x: i32, y: i32, bw: u32, bh: u32) {
-        let Some(img) = self.images.get(&id) else {
-            return;
-        };
-        let (iw, ih) = (img.w as f32, img.h as f32);
-        let scale = (bw as f32 / iw).min(bh as f32 / ih);
-        let dw = (iw * scale).round() as i32;
-        let dh = (ih * scale).round() as i32;
-        let dx = x + (bw as i32 - dw) / 2;
-        let dy = y + bh as i32 - dh;
         img.copy_to(
             self.canvas,
             None,
@@ -1770,9 +1402,7 @@ impl Cabinet {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        fit_aspect_in, screen_area, sw_notice_rows, tube_area, wrapped_height, GLYPH_H, OSD_GREEN,
-    };
+    use super::{fit_aspect_in, screen_area, sw_notice_rows, tube_area, OSD_GREEN};
     use sdl3::rect::Rect;
 
     #[test]
@@ -1854,19 +1484,6 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_height_counts_lines() {
-        let row = GLYPH_H as i32 + 2; // one line's advance at scale 1
-        assert_eq!(wrapped_height(90, 1, ""), 0);
-        // 90px / 9px advance = 10 cols. "hello world" -> "hello" + " world"
-        // = 11 > 10, so two lines.
-        assert_eq!(wrapped_height(90, 1, "hello world"), 2 * row);
-        // Fits on one line.
-        assert_eq!(wrapped_height(90, 1, "hello you"), row);
-        // A single word longer than the line is hard-split.
-        assert_eq!(wrapped_height(90, 1, &"x".repeat(25)), 3 * row);
-    }
-
-    #[test]
     fn atlas_char_traduz_o_que_o_atlas_nao_tem() {
         use super::{atlas_char, glyph_index};
         // pontuação tipográfica e setas viram o ASCII mais próximo — nada de
@@ -1938,11 +1555,6 @@ mod canvas_rect_tests {
         assert_eq!((r.width(), r.height()), (1500, 938));
         assert_eq!(r.y(), 31);
     }
-}
-
-/// Quadros estéreo ainda na fila de um stream opcional.
-fn a_queued(a: &Option<AudioOut>) -> usize {
-    a.as_ref().map_or(0, |a| a.queued_frames())
 }
 
 /// `PSX_XPERIENCE_DEBUG_COMPOSITE`, lido uma vez (era um `getenv` com

@@ -140,16 +140,6 @@ impl Cabinet {
         logical_output(&self.canvas).unwrap_or(fallback)
     }
 
-    /// Like [`Cabinet::window_to_output`], but in the 2D screen buffer's own
-    /// coordinate space (what `frame_2d`'s `draw` closure paints in — the
-    /// screen is inset by the bezel inside the cabinet canvas). A screen
-    /// drawn with hand-laid buttons hit-tests clicks by pairing this with
-    /// its `Screen::size` layout.
-    pub fn window_to_screen(&self, x: i32, y: i32) -> (i32, i32) {
-        let (ox, oy) = self.window_to_output(x, y);
-        (ox - self.screen.x(), oy - self.screen.y())
-    }
-
     /// O botão da janela (fechar, minimizar, maximizar) sob um ponto já
     /// passado por `window_to_output`.
     pub fn hit_window_button(&self, x: i32, y: i32) -> Option<WindowButton> {

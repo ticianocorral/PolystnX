@@ -94,16 +94,6 @@ impl Cabinet {
             self.tick_spin(spinning);
         }
         let panel = self.layout();
-        // O som ambiente segue o sinal: chiado só na TV sem imagem.
-        match signal {
-            Signal::Static(level) if self.static_hiss => self.queue_static_hiss(level),
-            Signal::None => {}
-            _ => {
-                if let Some(h) = &self.hiss {
-                    h.clear();
-                }
-            }
-        }
         if !matches!(signal, Signal::Game(_)) {
             self.reap_idle_audio();
         }
@@ -668,12 +658,6 @@ impl Cabinet {
     /// Solta uma imagem registrada.
     pub fn remove_image(&mut self, id: u64) {
         self.images.remove(&id);
-    }
-
-    /// A imagem `id` tem transparência de verdade (fundo vazado) — ver
-    /// [`ImgTex::vazado`]. Imagem desconhecida: `false`.
-    pub fn image_vazado(&self, id: u64) -> bool {
-        self.images.get(&id).is_some_and(|img| img.vazado)
     }
 
     /// Uma tela dentro do vidro com o painel da tela inicial (ou do jogo) ao
