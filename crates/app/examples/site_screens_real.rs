@@ -5,12 +5,11 @@
 //! o jogador vê.
 //!
 //! Rodar: `cargo run -p polystnx-app --example site_screens_real` — escreve
-//! BMPs em /tmp/site-real/ (inicial, estante, hero, cartanim/cart-NN,
-//! ra-badge, ra-notificacao). Converter para site/assets/ com
+//! BMPs em /tmp/site-real/ (inicial, estante, hero, cartanim/cart-NN).
+//! Converter para site/assets/ com
 //! `sips -s format jpeg` e montar o GIF do disco com os frames cart-NN.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use polystnx_app::config::Config;
 use polystnx_app::dirs;
@@ -61,9 +60,7 @@ fn main() -> anyhow::Result<()> {
         order: Order::Shelf,
         max_frames: Some(240),
         shot: Some(out.join("estante.bmp")),
-        fade_in: None,
-        preset_filter: None,
-        ra: None,
+        ..Default::default()
     };
     let _ = shelf::run(&mut plat, &mut cab, &catalog, &opts)?;
     println!("wrote estante.bmp");
@@ -105,87 +102,7 @@ fn main() -> anyhow::Result<()> {
     let _ = runner::run_game(&mut plat, &mut cab, &hero, &mut cfg)?;
     println!("wrote hero.bmp");
 
-    // --- Conquistas: o OSD e o badge reais do RA sobre o frame REAL do
-    //     jogo (o hero.bmp volta como FrameRef — só o texto da notificação
-    //     é stand-in, desbloqueio de verdade exigiria conta + unlock ao
-    //     vivo). ---
-    {
-        use polystnx_platform::{FrameRef, PixelFormat, DEMO_BADGE_IMG, RA_LOGO_IMG};
-        let mut cab = plat
-            .create_cabinet("PolystnX", 1280, 800, false)
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-        cab.set_nameplate("PolystnX v1.2.2-beta\nPCSX Rearmed r26");
-        if let Ok(icon) = image::load_from_memory(polystnx_app::RA_ICON_PNG) {
-            let icon = icon.to_rgba8();
-            cab.set_image(RA_LOGO_IMG, icon.width(), icon.height(), icon.as_raw());
-        }
-        // BMP 32 bits bottom-up decodificado na mão (o crate `image` do
-        // workspace vem sem o recurso BMP) — direto para XRGB8888.
-        let (w, h) = (1280u32, 800u32);
-        let raw = std::fs::read(out.join("hero.bmp"))?;
-        let off = u32::from_le_bytes([raw[10], raw[11], raw[12], raw[13]]) as usize;
-        let stride = (w as usize) * 4;
-        let mut px = vec![0u8; stride * h as usize];
-        for y in 0..h as usize {
-            let src = &raw[off + y * stride..off + (y + 1) * stride];
-            // linha y (de baixo) vira linha h-1-y (de cima); BMP já é B,G,R,X.
-            let dst = &mut px[(h as usize - 1 - y) * stride..(h as usize - y) * stride];
-            dst.copy_from_slice(src);
-        }
-        let frame = FrameRef {
-            width: w,
-            height: h,
-            pitch: (w * 4) as usize,
-            format: PixelFormat::Xrgb8888,
-            pixels: &px,
-        };
-        cab.set_powered(true);
-        cab.set_session_time(Duration::from_secs(1_493));
-        cab.set_ra_status(Some(polystnx_platform::RaStatus { hardcore: true }));
-
-        // Badge fixo (fila de OSD vazia).
-        cab.capture_bmp(&frame, 4.0 / 3.0, &out.join("ra-badge.bmp"))
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-        println!("wrote ra-badge.bmp");
-
-        // Notificação no queixo da TV — badge sintético (o real é baixado
-        // da conta; aqui o círculo do RA serve de ícone).
-        cab.set_image(DEMO_BADGE_IMG, 64, 64, &ra_badge());
-        cab.push_osd(
-            &["CONQUISTA DESBLOQUEADA", "Salvando a Jill", "+5 pontos"],
-            Some(DEMO_BADGE_IMG),
-            Duration::from_secs(6),
-        );
-        cab.capture_bmp(&frame, 4.0 / 3.0, &out.join("ra-notificacao.bmp"))
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-        println!("wrote ra-notificacao.bmp");
-    }
-
     Ok(())
-}
-
-/// Badge 64×64 simples (disco do RA) — stand-in do badge que a conta real
-/// baixa, só para a notificação do site.
-fn ra_badge() -> Vec<u8> {
-    const S: u32 = 64;
-    let mut px = vec![0u8; (S * S * 4) as usize];
-    let red = (200u8, 40u8, 40u8, 255u8);
-    let cream = (245u8, 238u8, 220u8, 255u8);
-    for y in 0..S as i32 {
-        for x in 0..S as i32 {
-            let (dx, dy) = (x - 32, y - 32);
-            let d = (dx * dx + dy * dy) as f32;
-            let i = ((y * S as i32 + x) * 4) as usize;
-            if d <= 30.0 * 30.0 {
-                let c = if d >= 26.0 * 26.0 { cream } else { red };
-                px[i] = c.0;
-                px[i + 1] = c.1;
-                px[i + 2] = c.2;
-                px[i + 3] = 255;
-            }
-        }
-    }
-    px
 }
 
 /// `GameSpec` não é `Clone` (nada pesado, mas campos todos simples) — um

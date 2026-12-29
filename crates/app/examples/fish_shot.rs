@@ -12,6 +12,7 @@ fn main() -> anyhow::Result<()> {
     let mut cab = plat
         .create_cabinet("PolystnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    polystnx_app::console_art::load_brand_images(&mut cab);
     let title = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "Tekken 3 (USA)".into());
@@ -23,7 +24,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let fish = fish_pixels();
-    let (iw, ih) = internal_size(cab.shelf_buffer_size());
+    let (iw, ih) = internal_size(cab.glass_size());
     let mut gpu = Gpu::new(iw, ih);
     for n in 0..260u32 {
         if n < 120 {

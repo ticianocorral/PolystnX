@@ -253,12 +253,14 @@ fn main() -> Result<()> {
     let args = parse_args()?;
 
     let mut cfg = Config::load(args.config.as_deref())?;
+    polystnx_platform::tr::set_lang(cfg.lang);
     if let Some(p) = &cfg.source {
         log::info!("config: {}", p.display());
     }
 
     let mut platform = polystnx_platform::Platform::new().map_err(|e| anyhow!(e.to_string()))?;
-    platform.set_pad_map(cfg.padmap.clone());
+    platform.set_pad_map(0, cfg.padmap.clone());
+    platform.set_pad_map(1, cfg.padmap2.clone());
     let mut cabinet = platform
         .create_cabinet("PolystnX", 1024, 768, false)
         .map_err(|e| anyhow!(e.to_string()))?;

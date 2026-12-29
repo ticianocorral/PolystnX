@@ -5,6 +5,7 @@
 //! Entirely optional: without it, the catalog falls back to the SNES
 //! header's internal title or the file name, same as before.
 
+use crate::chd_disc::normalize_serial;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -171,16 +172,6 @@ fn base_serial(serial: &str) -> Option<&str> {
         && bytes[4] == b'-'
         && bytes[5..].iter().all(u8::is_ascii_digit);
     shaped.then_some(b)
-}
-
-/// `slus_004.02` → `SLUS-00402` — a mesma normalização do scan de discos
-/// (`polystnx_ra::hash::normalize_serial`), replicada aqui para o domain
-/// não depender do crate de RA para uma função de três linhas.
-fn normalize_serial(raw: &str) -> String {
-    raw.trim()
-        .to_ascii_uppercase()
-        .replace('_', "-")
-        .replace('.', "")
 }
 
 /// The quoted value of a `key "value"` line (clrmamepro flavour) — `None`

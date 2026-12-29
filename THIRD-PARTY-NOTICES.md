@@ -16,12 +16,9 @@ baixe o core, inclua o texto da GPL junto.
 O app também **não distribui BIOS de console** — o arquivo `SCPH*.BIN` é
 fornecido por quem roda, em `bios/`, e nunca é baixado nem embarcado.
 
-## rcheevos (MIT) e zlib do crate `chd`
+## Leitura de discos `.chd`
 
-`crates/ra/vendor/rcheevos/` é o snapshot *develop* do
-[rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT), compilado
-com o `rhash` de disco (sem LUA, sem zip, sem imagens criptografadas). O
-parsing de CHD do hashing é feito em Rust pelo crate
+O parsing de CHD é feito em Rust pelo crate
 [`chd`](https://crates.io/crates/chd) (MIT/Apache), que puxa
 [`flate2`](https://crates.io/crates/flate2) (MIT/Apache) para as compressões
 zlib/deflate do formato.
@@ -137,22 +134,6 @@ cliques mecânicos sintetizados.
 "Super Nintendo", "Super Famicom", "SNES" e o trade dress do console são marcas
 da Nintendo. O console na cena é "inspirado em", não uma réplica (plano §7).
 
-## rcheevos (runtime de conquistas)
-
-`crates/ra/vendor/rcheevos/` embute um snapshot do
-[rcheevos](https://github.com/RetroAchievements/rcheevos) (develop), licenciado
-sob **zlib** — só o avaliador de condições (`rcheevos/`) e utilitários
-(`rc_compat`, `rc_util`, `md5`); sem cliente completo, sem hashing de disco.
-Compilado por `crates/ra/build.rs` com `RC_DISABLE_LUA` e `RC_HASH_NO_DISC`.
-O texto integral da licença acompanha o repositório vendido.
-
-## RetroAchievements (serviço)
-
-Conquistas, badges e dados de jogos são © [RetroAchievements](https://retroachievements.org)
-e seus usuários; o app só faz cache local (`saves/ra-cache/`) do que a conta
-do próprio jogador acessa, identifica-se via User-Agent próprio e usa o token
-de Web API gerado pelo próprio usuário.
-
 ## lopdf (crate Rust)
 
 Parser de PDF usado pelo leitor de manuais (`crates/app/src/manual.rs`):
@@ -171,10 +152,13 @@ PlayStation publicado em
 [youtube.com/watch?v=5avty_d1rTI](https://www.youtube.com/watch?v=5avty_d1rTI),
 usado como efeito sonoro do leitor durante as hesitações do emulador.
 
-## Fonte dos botões do console (Inter Bold)
+## Fontes da interface (Inter e VT323)
 
-As palavras POWER, RESET e OPEN gravadas nos botões do console usam a fonte
-[Inter](https://rsms.me/inter/) (Rasmus Andersson), peso Bold, embutida em
-`crates/platform/assets/Inter-Bold.otf` e licenciada sob a
-[SIL Open Font License 1.1](https://openfontlicense.org). A renderização usa a
-crate [ab_glyph](https://crates.io/crates/ab_glyph) (Apache-2.0).
+Todo o texto do gabinete, do painel e das telas da TV usa a fonte
+[Inter](https://rsms.me/inter/) (Rasmus Andersson); o "AV 1", o volume, o
+menu de imagem e o relógio da sessão usam a
+[VT323](https://github.com/phoikoi/VT323) (Peter Hull). As duas são
+licenciadas sob a [SIL Open Font License 1.1](https://openfontlicense.org) e
+estão embutidas em `crates/platform/assets/fonts/`, com o texto da licença
+ao lado. A renderização usa a crate
+[fontdue](https://crates.io/crates/fontdue) (MIT/Apache-2.0/Zlib).

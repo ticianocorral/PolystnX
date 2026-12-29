@@ -1,6 +1,7 @@
 //! Runner: notes (extraído de `runner/mod.rs`, sem mudança de comportamento).
 
 use super::*;
+use polystnx_platform::tr;
 
 /// Fixed note slots per game (plan revision, replacing an open-ended
 /// timestamped list): a screenshot into the notebook always lands in one of
@@ -45,13 +46,21 @@ impl NoteEdit {
         }
     }
 
+    /// O campo fica no diálogo (e não no caderno).
+    pub(super) fn in_modal(self) -> bool {
+        matches!(self, NoteEdit::PrintName(_) | NoteEdit::CardRename)
+    }
+
     pub(super) fn heading(self) -> &'static str {
         match self {
             NoteEdit::None => "",
-            NoteEdit::Text => "editando anotação (vazio apaga, clique fora cancela)",
-            NoteEdit::SlotName => "renomeando o print (clique fora cancela)",
-            NoteEdit::PrintName(_) => "nome do print (opcional)",
-            NoteEdit::CardRename => "renomear memory card (clique fora cancela)",
+            NoteEdit::Text => tr!(
+                "editing the note (leave it empty to delete)",
+                "editando anotação (deixe vazio para apagar)"
+            ),
+            NoteEdit::SlotName => tr!("screenshot name", "nome do print"),
+            NoteEdit::PrintName(_) => tr!("screenshot name (optional)", "nome do print (opcional)"),
+            NoteEdit::CardRename => tr!("rename the memory card", "renomear memory card"),
         }
     }
 }
@@ -68,18 +77,8 @@ pub(super) enum Modal {
     /// Picking which of the 15 note slots to save the just-grabbed print
     /// into — see `runner::print_capture`.
     PrintSlot,
-    /// The achievements list (plan: `docs/plano-retroachievements.md`,
-    /// fase 4) — read-only rows with the earned state; a pick just closes.
-    Achievements,
-    /// A biblioteca de memory cards (plano §3): os `.mcr` de `memcards/` —
-    /// escolher um encaixa no slot 1 (só desligado; a trava é no
-    /// `OpenCards`), e a primeira linha cria um cartão novo.
+    /// A tela dos memory cards (ver `CardsScreen`).
     Cards,
-    /// As ações sobre o card escolhido (usar/renomear/apagar) — o alvo e o
-    /// slot vivem em `card_action`.
-    CardsAction,
-    /// A confirmação do apagar (destrutivo — nunca apaga direto).
-    CardsConfirm,
 }
 
 /// One note slot's protection/caption (plan revision) — everything defaults
@@ -110,6 +109,18 @@ impl NotesMeta {
         self.slots.get(&slot).cloned().unwrap_or_default()
     }
 
+    /// Os slots de print fixados, em ordem.
+    pub(super) fn pinned_photos(&self) -> Vec<u8> {
+        (1..=NOTE_SLOTS).filter(|&s| self.slot(s).pinned).collect()
+    }
+
+    /// Os slots de anotação fixados, em ordem.
+    pub(super) fn pinned_texts(&self) -> Vec<u8> {
+        (1..=NOTE_SLOTS)
+            .filter(|&s| self.text_slot(s).pinned)
+            .collect()
+    }
+
     pub(super) fn text_slot(&self, slot: u8) -> SlotMeta {
         self.text_slots.get(&slot).cloned().unwrap_or_default()
     }
@@ -135,11 +146,11 @@ pub(super) fn print_slot_rows(
             let m = meta.slot(s);
             let filled = note_slot_path(notes_dir, title, s).exists();
             let label = if m.pinned {
-                format!("Slot {s} (fixado)")
+                tr!(format!("Slot {s} (pinned)"), format!("Slot {s} (fixado)"))
             } else if filled {
                 format!("Slot {s}")
             } else {
-                format!("Slot {s} (vazio)")
+                tr!(format!("Slot {s} (empty)"), format!("Slot {s} (vazio)"))
             };
             (label, !m.pinned)
         })
@@ -287,35 +298,10 @@ pub(super) fn migrate_legacy_text_notes(notes_dir: &Path, title: &str) {
     log::info!("notas.txt: migrated {migrated} page(s) into numbered text-note slots");
 }
 
-/// Panel display cap for a pinned text note (plan revision) — the full
-/// slot can run up to `NOTE_CHAR_LIMIT`, way more than the side panel has
-/// comfortable room for alongside everything else already in it. Mirrors
-/// `note_thumb`'s own smaller size (200px) for the panel vs. the full
-/// 900px the pause book gets.
-pub(super) const PANEL_NOTE_SNIPPET_CHARS: usize = 120;
-
-/// Truncate `text` to at most `max_chars`, with a trailing `...` if it
-/// didn't already fit — see `PANEL_NOTE_SNIPPET_CHARS`.
-pub(super) fn panel_text_snippet(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    let head: String = text.chars().take(max_chars.saturating_sub(3)).collect();
-    format!("{head}...")
-}
-
-/// Recompute the panel's notebook block from what's actually on disk: how
-/// many of the 15 print slots are pinned (plan revision — used to be how
-/// many were filled, shown regardless of pin; a slot nobody deliberately
-/// featured showing up in the always-visible panel anyway was the actual
-/// complaint), a thumbnail if there's a pinned one to show, and a pinned
-/// text note's content if there's one of those too — independent of the
-/// photo side ("mostrar apenas uma nota e/ou uma imagem"), so either, both,
-/// or neither can end up in the panel. Both sides pick the same way: the
-/// currently-viewed slot if it's itself pinned, else the lowest-numbered
-/// pinned one, else none. Call at game start, after every capture/write,
-/// after cycling either slot, and after every pin toggle (either kind) —
-/// cheap, at most 30 file-exists checks.
+/// O que o painel mostra dos fixados: um print e uma anotação de cada vez
+/// (o slot aberto, se está fixado, ou o primeiro fixado), com a posição de
+/// cada um entre os fixados — com mais de um, as setas do painel trocam.
+/// Chamar ao abrir o jogo e a cada mudança de slot, de fixado ou de conteúdo.
 pub(super) fn refresh_notes(
     cab: &mut Cabinet,
     notes_dir: &Path,
@@ -324,28 +310,39 @@ pub(super) fn refresh_notes(
     text_slot: u8,
     meta: &NotesMeta,
 ) {
-    let count = (1..=NOTE_SLOTS).filter(|&s| meta.slot(s).pinned).count();
-    let thumb_slot = if meta.slot(slot).pinned {
-        Some(slot)
-    } else {
-        (1..=NOTE_SLOTS).find(|&s| meta.slot(s).pinned)
+    let (photos, texts) = (meta.pinned_photos(), meta.pinned_texts());
+    let photo = shown_pin(&photos, slot);
+    let text_pin = shown_pin(&texts, text_slot);
+    let thumb = photo.and_then(|s| note_thumb(notes_dir, title, s, 900));
+    let text = text_pin.and_then(|s| read_text_slot(notes_dir, title, s));
+    let pos = |all: &[u8], s: Option<u8>| {
+        let at = s.and_then(|s| all.iter().position(|&p| p == s));
+        (at.map_or(1, |i| i + 1), all.len().max(1))
     };
-    let thumb = thumb_slot.and_then(|s| note_thumb(notes_dir, title, s, 200));
-
-    let text_pin_slot = if meta.text_slot(text_slot).pinned {
-        Some(text_slot)
-    } else {
-        (1..=NOTE_SLOTS).find(|&s| meta.text_slot(s).pinned)
-    };
-    let text = text_pin_slot
-        .and_then(|s| read_text_slot(notes_dir, title, s))
-        .map(|t| panel_text_snippet(&t, PANEL_NOTE_SNIPPET_CHARS));
-
     cab.set_notes(
-        count,
         thumb.as_ref().map(|(w, h, d)| (*w, *h, d.as_slice())),
+        &photo.map(|s| meta.slot(s).label).unwrap_or_default(),
         text.as_deref(),
+        pos(&photos, photo),
+        pos(&texts, text_pin),
     );
+}
+
+/// O fixado à mostra: o slot aberto, se está fixado, ou o primeiro.
+fn shown_pin(pinned: &[u8], current: u8) -> Option<u8> {
+    pinned
+        .iter()
+        .copied()
+        .find(|&s| s == current)
+        .or(pinned.first().copied())
+}
+
+/// O fixado depois (ou antes) do que está à mostra, dando a volta.
+pub(super) fn cycle_pinned(pinned: &[u8], current: u8, forward: bool) -> Option<u8> {
+    let shown = shown_pin(pinned, current)?;
+    let n = pinned.len();
+    let i = pinned.iter().position(|&s| s == shown)?;
+    Some(pinned[if forward { i + 1 } else { i + n - 1 } % n])
 }
 
 /// Decode note `slot`'s image if it's filled, `max` pixels on the long

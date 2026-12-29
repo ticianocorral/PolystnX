@@ -69,6 +69,8 @@ pub struct RomRow {
     /// so this can be non-empty even with no DAT loaded at all. Empty only
     /// when neither source has anything for this ROM's CRC32.
     pub nointro_extra: Vec<(String, String)>,
+    /// Ano, editora, nota e tempos: do `.poly` ou da tabela embutida.
+    pub infos: Option<crate::InfosData>,
     pub added_at: i64,
     pub last_played_at: Option<i64>,
     pub play_count: u32,
@@ -180,7 +182,7 @@ impl Catalog {
                 // A chave estável do jogo é o **serial** (`RomRow.sha1` — o
                 // nome do campo é do tempo de cartucho; para disco, o serial
                 // é o identificador que nunca muda, e é o que sustenta
-                // playtime, favoritos, notas e o cache de RA).
+                // playtime, favoritos e notas).
                 let key = r.id.serial.clone();
                 let p = persisted.get(&key).cloned().unwrap_or(Persisted {
                     added_at: r
@@ -196,7 +198,7 @@ impl Catalog {
                 // Título: primeiro o DAT (No-Intro/Redump, pelo serial — o
                 // nome canônico "Tekken 3 (USA)"); sem DAT, a tabela PSX
                 // embutida, também pelo serial; sem ambos, o nome do arquivo.
-                let infos_hit = crate::infos::lookup(&r.id.serial);
+                let infos_hit = crate::infos::for_game(&r.id.serial, &r.path);
                 let dat_hit = dat.and_then(|d| d.lookup_serial(&r.id.serial));
                 let nointro_name = dat_hit
                     .map(|p| p.name.clone())
@@ -217,6 +219,7 @@ impl Catalog {
                     nointro_name,
                     custom_title: p.title,
                     nointro_extra,
+                    infos: infos_hit,
                     added_at: p.added_at,
                     last_played_at: p.last_played_at,
                     play_count: p.play_count,
@@ -340,6 +343,7 @@ mod tests {
             nointro_name: None,
             custom_title: None,
             nointro_extra: Vec::new(),
+            infos: None,
             added_at,
             last_played_at: None,
             play_count: 0,

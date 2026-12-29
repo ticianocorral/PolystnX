@@ -26,9 +26,7 @@ fn main() -> anyhow::Result<()> {
         order: Order::Shelf,
         max_frames: Some(240),
         shot: Some(PathBuf::from(format!("/tmp/shelf_poly1-{w}x{h}.bmp"))),
-        fade_in: None,
-        preset_filter: None,
-        ra: None,
+        ..Default::default()
     };
     let _ = shelf::run(&mut plat, &mut cab, &catalog, &opts1)?;
     println!("saiu; frame em /tmp/shelf_poly1-{w}x{h}.bmp");

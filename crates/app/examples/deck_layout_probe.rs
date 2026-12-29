@@ -30,7 +30,6 @@ fn main() -> anyhow::Result<()> {
     let (lw, lh) = (256u32, 256u32);
     let commands = vec![
         (PanelButton::Notebook, "Anotações".to_string(), true),
-        (PanelButton::Achievements, "Conquistas".to_string(), false),
         (PanelButton::PrintScreen, "Printscreen".to_string(), true),
         (PanelButton::SaveState, "Salvar".to_string(), true),
         (PanelButton::LoadState, "Carregar".to_string(), true),

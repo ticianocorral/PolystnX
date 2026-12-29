@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PolystnX — manual de instruções</title>
-  <meta name="description" content="PolystnX: um frontend de console para o PCSX Rearmed — a sala inteira ao redor do emulador de PlayStation, para macOS, Windows e Linux, com estante de jogos, manual em PDF e RetroAchievements.">
+  <meta name="description" content="PolystnX: um frontend de console para o PCSX Rearmed — a sala inteira ao redor do emulador de PlayStation, para macOS, Windows e Linux, com estante de jogos e manual em PDF.">
   <meta property="og:title" content="PolystnX">
   <meta property="og:description" content="Um PlayStation inteiro na sua TV — leitor de disco, memory card e DualShock de verdade.">
   <meta property="og:image" content="assets/screenshot.jpg?v=2">
@@ -85,8 +85,7 @@
           <li><a href="#ligar"><span>Como ligar</span><i></i><span>§2</span></a></li>
           <li><a href="#estante"><span>A estante de jogos</span><i></i><span>§3</span></a></li>
           <li><a href="#disco"><span>O disco e o memory card</span><i></i><span>§4</span></a></li>
-          <li><a href="#conquistas"><span>Conquistas na TV</span><i></i><span>§5</span></a></li>
-          <li><a href="#especificacoes"><span>Especificações</span><i></i><span>§6</span></a></li>
+          <li><a href="#especificacoes"><span>Especificações</span><i></i><span>§5</span></a></li>
           <li><a href="#avisos"><span>Avisos &amp; licenças</span><i></i><span>A</span></a></li>
         </ol>
       </div>
@@ -122,7 +121,7 @@
               Quem roda os jogos é o <strong>PCSX Rearmed</strong> (port
               libretro), baixado e atualizado pelo próprio app — o PolystnX é
               o frontend de console ao redor: vídeo, áudio, estante, disco,
-              memory card, manual e conquistas.
+              memory card e manual.
             </p>
             <p>
               E é portátil de verdade, zero nuvem: sem banco de dados e sem
@@ -133,13 +132,13 @@
           <aside class="lateral">
             <h3>nesta caixa</h3>
             <ul>
-              <li>gabinete desenhado em pixel art, com as chaves Power, Reset e Open de verdade</li>
+              <li>painel do console com os botões Power, Reset e Open de verdade</li>
               <li>tubo CRT com filtro NTSC RF, curvatura e vinheta</li>
               <li>disco que desce, assenta no spindle e gira sob a tampa translúcida</li>
               <li>memory card com corpo: adesivo com o nome e os gestos Trocar/Ejetar</li>
               <li>vibração DualShock direto no seu gamepad</li>
               <li>boot real da BIOS quando você aperta o Power</li>
-              <li>nameplate com a versão do app e a do núcleo PCSX Rearmed em uso</li>
+              <li>versão do app e do núcleo PCSX Rearmed em uso no pé da tela inicial</li>
             </ul>
           </aside>
         </div>
@@ -172,7 +171,8 @@
               <code>roms/</code> ao lado do app — um
               <code>.m3u</code> lista os discos de um jogo multi-disco. A
               conversão de <code>cue/bin</code> fica por conta do
-              <code>chdman</code>, fora do app.
+              <code>chdman</code>, fora do app. Na estante, "Criar .poly"
+              junta disco, capa, manual e infos num arquivo só.
             </p>
           </li>
           <li class="passo">
@@ -201,7 +201,7 @@
             <tr><th>macOS</th><td>Apple silicon (arm64), macOS 12+</td></tr>
             <tr><th>Windows</th><td>x86_64, Windows 10+</td></tr>
             <tr><th>Linux</th><td>x86_64 — AppImage autônomo; Steam Deck testado</td></tr>
-            <tr><th>discos</th><td>CHD (único formato aceito); <code>.m3u</code> para multi-disco</td></tr>
+            <tr><th>discos</th><td>CHD; <code>.m3u</code> para multi-disco; <code>.poly</code>, o jogo inteiro num arquivo só</td></tr>
             <tr><th>BIOS</th><td>a da sua própria console, em <code>bios/</code> — nunca distribuída nem baixada pelo app</td></tr>
             <tr><th>controles</th><td>mouse + gamepad (DualShock vibra); teclado só para anotações</td></tr>
           </tbody>
@@ -225,11 +225,10 @@
           <div class="secao-texto">
             <p>
               A estante é a prateleira da sala: busca instantânea, faixa de
-              favoritos, “jogados recentemente” e histórico — com
+              favoritos, álbum de prints e histórico — com
               <strong>tempo de jogo por jogo</strong>, contando só com o
-              console ligado, e por sessão. Na grade, prateleiras de madeira
-              com fita LED seguram as capas 3D, e o botão de play aparece no
-              hover da capa.
+              console ligado, e por sessão. Prateleiras de madeira seguram as
+              capas 3D dentro da TV: um clique escolhe, o segundo joga.
             </p>
             <p>
               No painel do jogo, abas de informação, capa traseira e
@@ -298,45 +297,11 @@
       </div>
     </section>
 
-    <!-- ===== §5 Conquistas ===== -->
-    <section class="secao" id="conquistas">
+    <!-- ===== §5 Especificações ===== -->
+    <section class="secao" id="especificacoes">
       <div class="pagina">
         <header class="secao-head">
           <span class="secao-num" aria-hidden="true">5</span>
-          <h2>Conquistas na TV</h2>
-        </header>
-        <div class="galeria-2">
-          <figure class="figura">
-            <img src="assets/ra-notificacao.jpg?v=2" width="1280" height="800" loading="lazy"
-                 alt="Notificação de conquista desbloqueada com badge, nome e pontos no queixo da TV, com Resident Evil 3 no tubo">
-            <figcaption><span>Fig. 4</span> “CONQUISTA DESBLOQUEADA” no queixo da TV — badge e pontos</figcaption>
-          </figure>
-          <figure class="figura">
-            <img src="assets/ra-badge.jpg?v=2" width="1280" height="800" loading="lazy"
-                 alt="Badge fixo RA ATIVADO no queixo da TV, indicando o modo hardcore, com Resident Evil 3 no tubo">
-            <figcaption><span>Fig. 5</span> sem desbloqueio na fila, o badge RA ATIVADO fica no lugar</figcaption>
-          </figure>
-        </div>
-        <div class="secao-texto secao-texto-largo">
-          <p>
-            Integração completa com o
-            <a href="https://retroachievements.org">RetroAchievements</a>:
-            login nas configurações, identificação do jogo pelo hash do
-            disco e avaliação das condições em tempo real contra a RAM do
-            núcleo — hardcore ou softcore, badge fixo no queixo da TV,
-            progresso “X de Y (Z%)” no painel da estante, lista dentro da TV
-            e medalha de quem zerou: dourada para 100%, prateada para quem
-            chegou ao fim.
-          </p>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== §6 Especificações ===== -->
-    <section class="secao secao-alt" id="especificacoes">
-      <div class="pagina">
-        <header class="secao-head">
-          <span class="secao-num" aria-hidden="true">6</span>
           <h2>Especificações</h2>
         </header>
         <table class="tabela tabela-larga">
@@ -345,7 +310,7 @@
             <tr><th>vídeo</th><td>filtro NTSC RF do blargg, scanlines, tela cheia na resolução nativa do monitor</td></tr>
             <tr><th>áudio</th><td>48 kHz estéreo, com o som do leitor deduzido do conteúdo</td></tr>
             <tr><th>vibração</th><td>DualShock no gamepad — a interface de rumble do libretro, drenada a cada quadro</td></tr>
-            <tr><th>código</th><td><a href="https://www.rust-lang.org/">Rust</a> sobre <a href="https://wiki.libsdl.org/SDL3/README/README">SDL3</a>, em seis camadas de crates: apresentação, domínio, emulação, plataforma, RA e NTSC</td></tr>
+            <tr><th>código</th><td><a href="https://www.rust-lang.org/">Rust</a> sobre <a href="https://wiki.libsdl.org/SDL3/README/README">SDL3</a>, em cinco camadas de crates: apresentação, domínio, emulação, plataforma e NTSC</td></tr>
             <tr><th>pacotes</th><td>DMG / zip / AppImage com SDL3 embutida, gerados a cada release</td></tr>
             <tr><th>dados</th><td>100% locais — sem banco de dados, sem nuvem, sem telemetria</td></tr>
           </tbody>
@@ -354,7 +319,7 @@
     </section>
 
     <!-- ===== A Avisos & licenças ===== -->
-    <section class="secao" id="avisos">
+    <section class="secao secao-alt" id="avisos">
       <div class="pagina">
         <header class="secao-head">
           <span class="secao-num secao-num-alt" aria-hidden="true">A</span>
@@ -379,9 +344,7 @@
               autor — os seis discos na estante e a intro do
               <strong>Resident Evil 3</strong> no tubo. Os jogos comerciais e
               as suas capas pertencem aos seus donos e
-              <strong>nenhum disco é distribuído</strong>; o texto da
-              notificação de conquista é ilustrativo (o badge e o aviso na TV
-              são os do app).
+              <strong>nenhum disco é distribuído</strong>.
             </p>
           </div>
           <div class="secao-texto">
@@ -392,9 +355,6 @@
               O PCSX Rearmed tem licença própria (GPL) — é por isso que o
               núcleo nunca vem no pacote. Terceiros listados em
               <a href="https://github.com/ticianocorral/PolystnX/blob/main/THIRD-PARTY-NOTICES.md">THIRD-PARTY-NOTICES.md</a>.
-              RetroAchievements é um serviço de
-              <a href="https://retroachievements.org">terceiros</a> e precisa
-              de conta própria.
             </p>
           </div>
         </div>

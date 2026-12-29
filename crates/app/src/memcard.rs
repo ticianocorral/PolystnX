@@ -6,6 +6,7 @@
 //! cada save repete o título no seu quadro 0 e traz a paleta (16 cores
 //! RGB555) + os ícones 16×16 4bpp nos quadros 1..3.
 
+use polystnx_platform::tr;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,8 @@ pub struct CardSave {
     pub product: String,
     /// Ícone 16×16 em RGBA (16×16×4 bytes), primeiro ícone do save.
     pub icon: Option<Vec<u8>>,
+    /// Os blocos que o save ocupa (1..=15), na ordem da cadeia.
+    pub blocks: Vec<u8>,
 }
 
 /// O retrato de um card no disco.
@@ -61,6 +64,7 @@ pub fn inspect(path: &Path) -> Option<CardInfo> {
         return None;
     }
     let mut saves = Vec::new();
+    let mut chained = [false; 16];
     for slot in 1..=15usize {
         // O quadro `slot` do bloco 0 é a entrada de diretório do slot.
         let dir = &bytes[slot * FRAME..(slot + 1) * FRAME];
@@ -75,8 +79,16 @@ pub fn inspect(path: &Path) -> Option<CardInfo> {
             || b0 == 0xA0
             || (b0 == 0x51 && b1 == 0x51)
             || (b0 == 0xFF && b1 == 0xFF)
+            // Apagado pelo gerenciador da BIOS.
+            || ((0xA1..=0xA3).contains(&b0) && b1 == 0)
+            // Continuação de um save que já entrou na lista.
+            || chained[slot]
         {
             continue;
+        }
+        let blocks = chain(&bytes, slot);
+        for &b in &blocks {
+            chained[b as usize] = true;
         }
         let save = &bytes[slot * BLOCK..(slot + 1) * BLOCK];
         let head = &save[0..FRAME];
@@ -85,6 +97,24 @@ pub fn inspect(path: &Path) -> Option<CardInfo> {
         if head.iter().skip(8).all(|&b| b == 0) {
             continue;
         }
+        // O save de verdade abre com "SC": o título vem logo depois (até 32
+        // letras Shift-JIS) e o código do jogo está no nome do arquivo, no
+        // diretório ("BASLUS-00402...").
+        let real = &head[0..2] == b"SC";
+        let real_title = if real {
+            shift_jis_title(&head[0x04..0x44])
+        } else {
+            String::new()
+        };
+        let real_code = if real {
+            readable(trim_ascii(&dir[0x0A..0x1E]))
+                .chars()
+                .skip(2)
+                .take(10)
+                .collect()
+        } else {
+            String::new()
+        };
         // Título/produto em ASCII (jogos ocidentais) OU Shift-JIS (jogos
         // japoneses gravam SJIS mesmo em discos US — o Tekken 3 grava até o
         // CÓDIGO de produto em full-width: "ＥＫＫＥＮ　...").
@@ -107,16 +137,62 @@ pub fn inspect(path: &Path) -> Option<CardInfo> {
         } else {
             code.clone()
         };
+        let product = if code.is_empty() { ident } else { code };
         saves.push(CardSave {
-            title,
-            product: if code.is_empty() { ident } else { code },
+            title: if real_title.is_empty() {
+                title
+            } else {
+                real_title
+            },
+            product: if real_code.is_empty() {
+                product
+            } else {
+                real_code
+            },
             icon: decode_icon(head, save),
+            blocks,
         });
     }
     Some(CardInfo {
-        used: saves.len() as u8,
+        used: saves.iter().map(|s| s.blocks.len() as u8).sum(),
         saves,
     })
+}
+
+/// Os blocos do save que começa em `first`, seguindo os ponteiros do
+/// diretório. Só entram continuações de verdade (0x52 no meio, 0x53 no fim),
+/// então um ponteiro sem sentido encerra a cadeia.
+fn chain(card: &[u8], first: usize) -> Vec<u8> {
+    let mut blocks = vec![first as u8];
+    let mut at = first;
+    while blocks.len() < 15 {
+        let dir = &card[at * FRAME..(at + 1) * FRAME];
+        let next = u16::from_le_bytes([dir[0x08], dir[0x09]]) as usize + 1;
+        if next > 15 || blocks.contains(&(next as u8)) {
+            break;
+        }
+        if !matches!(card[next * FRAME], 0x52 | 0x53) {
+            break;
+        }
+        blocks.push(next as u8);
+        at = next;
+    }
+    blocks
+}
+
+/// "bloco 1", "blocos 1 a 3", "blocos 2, 5 e 9".
+pub fn blocks_label(blocks: &[u8]) -> String {
+    match blocks {
+        [] => String::new(),
+        [b] => tr!(format!("block {b}"), format!("bloco {b}")),
+        [a, .., z] if blocks.windows(2).all(|w| w[1] == w[0] + 1) && blocks.len() > 2 => {
+            tr!(format!("blocks {a} to {z}"), format!("blocos {a} a {z}"))
+        }
+        [head @ .., z] => {
+            let head: Vec<String> = head.iter().map(u8::to_string).collect();
+            format!("blocos {} e {z}", head.join(", "))
+        }
+    }
 }
 
 /// Cria um card formatado e vazio ("Cartão N.mcr", primeiro nome livre) e
@@ -291,8 +367,9 @@ fn readable(s: String) -> String {
 }
 
 /// Decodifica o primeiro ícone do save: paleta RGB555 de 16 cores no quadro
-/// 0 (0x60..0x80) e o bitmap 4bpp 16×16 no quadro 1. Índice 0 com o bit
-/// STP ligado é transparente; o resto é opaco.
+/// 0 (0x60..0x80; o vermelho nos bits baixos) e o bitmap 4bpp 16×16 no
+/// quadro 1, com o pixel da esquerda no meio byte baixo. A cor 0 é
+/// transparente, como no hardware.
 fn decode_icon(head: &[u8], save: &[u8]) -> Option<Vec<u8>> {
     let mut palette = [0u16; 16];
     for (i, c) in palette.iter_mut().enumerate() {
@@ -308,17 +385,13 @@ fn decode_icon(head: &[u8], save: &[u8]) -> Option<Vec<u8>> {
     let bitmap = &save[FRAME..FRAME + 128];
     let mut rgba = vec![0u8; 16 * 16 * 4];
     for px in 0..256usize {
-        let v = palette[((bitmap[px / 2] >> if px % 2 == 0 { 4 } else { 0 }) & 0xF) as usize];
+        let v = palette[((bitmap[px / 2] >> if px % 2 == 0 { 0 } else { 4 }) & 0xF) as usize];
         let (r, g, b) = (
-            ((v >> 10) & 0x1F) as u32,
-            ((v >> 5) & 0x1F) as u32,
             (v & 0x1F) as u32,
+            ((v >> 5) & 0x1F) as u32,
+            ((v >> 10) & 0x1F) as u32,
         );
-        let a = if (v & 0x8000) != 0 && v & 0x7FFF == 0 {
-            0
-        } else {
-            255
-        };
+        let a = if v == 0 { 0 } else { 255 };
         let at = px * 4;
         rgba[at] = (r * 255 / 31) as u8;
         rgba[at + 1] = (g * 255 / 31) as u8;
@@ -343,9 +416,13 @@ mod tests {
         let block_at = BLOCK;
         card[block_at + 0x08..block_at + 0x08 + 10].copy_from_slice(b"SLUS-00879");
         card[block_at + 0x1C..block_at + 0x1C + 17].copy_from_slice(b"FINAL FANTASY VII");
-        // paleta: 16 cores RGB555 (0 = preto opaco; sem STP nenhuma)
+        // paleta: 16 cinzas (a 0 com o bit STP = preto opaco)
         for i in 0..16u16 {
-            let v = (i << 10) | (i << 5) | i;
+            let v = if i == 0 {
+                0x8000
+            } else {
+                (i << 10) | (i << 5) | i
+            };
             card[block_at + 0x60 + (i as usize) * 2] = (v & 0xFF) as u8;
             card[block_at + 0x61 + (i as usize) * 2] = (v >> 8) as u8;
         }
@@ -373,7 +450,7 @@ mod tests {
         assert_eq!(save.product, "SLUS-00879");
         let icon = save.icon.as_ref().expect("ícone decodificado");
         assert_eq!(icon.len(), 16 * 16 * 4);
-        // opaco em todo lugar (paleta sem índice 0+STP)
+        // opaco em todo lugar (nenhuma cor 0 na paleta)
         assert!(icon.chunks(4).all(|c| c[3] == 255));
 
         std::fs::remove_dir_all(&dir).ok();
@@ -456,6 +533,55 @@ mod tests {
         assert_eq!(info.saves[0].product, "EKKEN");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_real_save_spans_its_chain_and_keeps_its_colors() {
+        let dir = std::env::temp_dir().join(format!("mc-test-chain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut card = vec![0u8; CARD_SIZE];
+        card[0..2].copy_from_slice(b"MC");
+        for slot in 1..=15usize {
+            card[slot * FRAME] = 0xA0;
+        }
+        // Um save de 3 blocos: 1 -> 2 -> 5 (ponteiros contam a partir de 0).
+        for (slot, state, next) in [(1usize, 0x51u8, 1u16), (2, 0x52, 4), (5, 0x53, 0xFFFF)] {
+            card[slot * FRAME] = state;
+            card[slot * FRAME + 8..slot * FRAME + 10].copy_from_slice(&next.to_le_bytes());
+            card[slot * BLOCK..(slot + 1) * BLOCK].fill(0x11);
+        }
+        card[FRAME + 0x0A..FRAME + 0x0A + 19].copy_from_slice(b"BASLUS-00402TEKKEN3");
+        // Um save apagado não conta.
+        card[7 * FRAME] = 0xA1;
+        card[7 * BLOCK..8 * BLOCK].fill(0x22);
+        let (title, _, _) = encoding_rs::SHIFT_JIS.encode("ＴＥＫＫＥＮ　３");
+        card[BLOCK..BLOCK + FRAME].fill(0);
+        card[BLOCK..BLOCK + 2].copy_from_slice(b"SC");
+        card[BLOCK + 4..BLOCK + 4 + title.len()].copy_from_slice(&title);
+        // Cor 1 = vermelho puro; o pixel da esquerda usa a cor 1, o vizinho a 0.
+        card[BLOCK + 0x62..BLOCK + 0x64].copy_from_slice(&0x001Fu16.to_le_bytes());
+        card[BLOCK + FRAME] = 0x01;
+        let path = dir.join("t3.mcr");
+        std::fs::write(&path, &card).unwrap();
+
+        let info = inspect(&path).expect("válido");
+        assert_eq!((info.used, info.saves.len()), (3, 1));
+        let save = &info.saves[0];
+        assert_eq!(save.title, "TEKKEN 3");
+        assert_eq!(save.product, "SLUS-00402");
+        assert_eq!(save.blocks, [1, 2, 5]);
+        let icon = save.icon.as_ref().unwrap();
+        assert_eq!(&icon[0..4], &[255, 0, 0, 255]);
+        assert_eq!(icon[7], 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn blocks_read_like_a_sentence() {
+        assert_eq!(blocks_label(&[4]), "bloco 4");
+        assert_eq!(blocks_label(&[1, 2]), "blocos 1 e 2");
+        assert_eq!(blocks_label(&[1, 2, 3]), "blocos 1 a 3");
+        assert_eq!(blocks_label(&[1, 2, 5]), "blocos 1, 2 e 5");
     }
 
     #[test]

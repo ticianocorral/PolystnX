@@ -34,9 +34,7 @@ fn main() -> anyhow::Result<()> {
         order: Order::Shelf,
         max_frames: Some(frames),
         shot: Some(shot),
-        fade_in: None,
-        preset_filter: None,
-        ra: None,
+        ..Default::default()
     };
     let _ = shelf::run(&mut plat, &mut cab, &catalog, &opts)?;
     println!("saiu; frame final em /tmp/fav_after.bmp");

@@ -1,6 +1,28 @@
 //! Gabinete: scenes (extraído de `cabinet/mod.rs`, sem mudança de comportamento).
 
+use super::kit::{Pen, FLAT_H, FLAT_W};
+use super::modal::draw_cards;
 use super::*;
+
+/// O sinal na entrada da TV neste quadro.
+#[derive(Clone, Copy)]
+pub(super) enum Signal {
+    /// Nada: a tela do app cobre o vidro.
+    None,
+    /// Entrada sem sinal: o azul de AV, com este brilho (0..=1).
+    Static(f32),
+    /// O último quadro do jogo, nesta proporção.
+    Game(f32),
+}
+
+/// Que painel acompanha a TV.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Side {
+    /// O do jogo carregado — ou o da tela inicial, sem nenhum.
+    Game,
+    Shelf,
+    Settings,
+}
 
 impl Cabinet {
     /// Present of every frame, through the trace watchdog (`PSX_XPERIENCE_TRACE=
@@ -10,6 +32,7 @@ impl Cabinet {
     /// volume e controles do queixo) entra por cima de tudo, uma vez só.
     pub(super) fn present_tube(&mut self) {
         self.draw_tv_overlay();
+        self.feed_tube_sound();
         self.present_and_time();
     }
 
@@ -44,153 +67,288 @@ impl Cabinet {
             || self.tv_menu.is_some()
     }
 
-    /// Draw the modal dialog DENTRO da TV, sobre a cena completa (plan
-    /// revision: "igual ao SNES — as coisas abrem na tv sem a interface
-    /// mudar"): o gabinete, o painel e a TV são REDESENHADOS (estática com
-    /// o console desligado; o último quadro do jogo ligado) e o dialog é
-    /// composto dentro da área do tubo. Nada some.
-    /// Draw the modal dialog to the window, replacing the whole window like
-    /// the pause book does (plan revision) — IGUAL AO SNES.
-    /// Draw the modal dialog DENTRO DA TV, sobre a cena completa (plan
-    /// revision: "as coisas abrem na tv sem a interface mudar"): a cena é
-    /// REDESENHADA inteira (gabinete, painel, TV com estática ou o último
-    /// quadro do jogo) e só então o dialog é composto sobre a área do
-    /// tubo. Nada é limpo nem substituído.
-    pub fn present_modal(&mut self, backdrop: ModalBackdrop) {
-        match backdrop {
-            ModalBackdrop::Static(level) => self.render_static_scene(level),
-            ModalBackdrop::Frame { aspect_ratio } => {
-                // Sem quadro retido (modal aberto antes do primeiro quadro
-                // apresentado) — cai na estática.
-                if self.src.is_some() {
-                    self.render_frame_scene_last(aspect_ratio);
-                } else {
-                    self.render_static_scene(0.0);
+    /// Mede a cena para o tamanho atual da janela: o gabinete, o vidro e a
+    /// moldura. Devolve a coluna do painel.
+    pub(super) fn layout(&mut self) -> Rect {
+        let (real_w, real_h) = self.out_size_or((1280, 720));
+        self.canvas_rect = cabinet_canvas_rect(real_w, real_h);
+        let (out_w, out_h) = (self.canvas_rect.width(), self.canvas_rect.height());
+        let panel = panel_rect(out_w, out_h);
+        let cab_w = out_w.saturating_sub(panel.width());
+        self.screen = tube_area(cab_w, out_h);
+        self.ensure_bezel(cab_w, out_h, self.screen);
+        panel
+    }
+
+    /// Desenha a janela inteira no alvo atual, SEM apresentar: o sinal no
+    /// vidro, o que a tela do app pôs por cima dele (`glass` = a opacidade
+    /// do buffer do vidro), a moldura e o painel ao lado.
+    pub(super) fn draw_scene(&mut self, signal: Signal, glass: Option<f32>, side: Side) {
+        if side == Side::Game {
+            // Console fora do ar: a cena trocou, o motor não — a inércia do
+            // disco segue em qualquer cena que mostra o console.
+            let spinning = self
+                .panel
+                .as_ref()
+                .is_some_and(|p| p.has_cartridge && p.powered && !p.lid_open);
+            self.tick_spin(spinning);
+        }
+        let panel = self.layout();
+        // O som ambiente segue o sinal: chiado só na TV sem imagem.
+        match signal {
+            Signal::Static(level) if self.static_hiss => self.queue_static_hiss(level),
+            Signal::None => {}
+            _ => {
+                if let Some(h) = &self.hiss {
+                    h.clear();
                 }
             }
         }
-        // O dialog, centrado na ÁREA DO TUBO — desenhado DENTRO do mesmo
-        // viewport da cena (canvas-relative): em janelas mais largas que
-        // 16:9 o canvas fica centrado com offset, e desenhar fora do
-        // viewport deslocava o véu/cartão (e os rects de clique) da TV.
-        self.canvas.set_viewport(Some(self.canvas_rect));
-        let screen = self.screen;
-        self.modal_buttons = draw_modal(
-            &mut self.canvas,
-            &mut self.font,
-            self.modal.as_ref(),
-            screen,
-        );
-        self.canvas.set_viewport(None);
-        // DEBUG-CI: dump do composto (o que a Metal desenhou de fato).
-        if let Some(path) = debug_composite_path() {
-            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n == 5 || n == 30 || n == 300 {
-                let named = format!("{path}.{n}.bmp");
-                let _ = self
-                    .canvas
-                    .read_pixels(None::<Rect>)
-                    .and_then(|s| s.save_bmp(std::path::Path::new(&named)));
-                log::info!("debug composite: {} -> {named}", n);
-            }
+        if !matches!(signal, Signal::Game(_)) {
+            self.reap_idle_audio();
         }
-        self.present_and_time();
-    }
+        if self.ch3_until.is_some_and(|until| Instant::now() >= until) {
+            self.ch3_until = None;
+        }
 
-    /// Like [`Cabinet::present_modal`] but composited into an offscreen
-    /// target and saved as a BMP (headless preview).
-    pub fn capture_modal_bmp(&mut self, path: &std::path::Path) -> Result<(), PlatformError> {
-        let (real_w, real_h) = self.canvas.output_size().unwrap_or((1280, 720));
-        let rect = cabinet_canvas_rect(real_w, real_h);
-        let mut target = self
-            .canvas
-            .create_texture_target(SdlFormat::RGBA32, real_w, real_h)
-            .map_err(|e| PlatformError::Sdl(e.to_string()))?;
-        let modal = self.modal.as_ref();
-        let font = &mut self.font;
-        let screen = screen_area(
-            rect.width()
-                .saturating_sub(panel_rect(rect.width(), rect.height()).width()),
-            rect.height(),
-        );
-        let mut saved: Result<(), PlatformError> = Ok(());
-        let outcome = self.canvas.with_texture_canvas(&mut target, |c| {
-            c.set_draw_color(Color::RGB(RECESS.0, RECESS.1, RECESS.2));
-            c.clear();
-            c.set_viewport(Some(rect));
-            let _ = draw_modal(c, font, modal, screen);
-            c.set_viewport(None);
-            saved = c
-                .read_pixels(None::<Rect>)
-                .and_then(|s| s.save_bmp(path))
-                .map_err(|e| PlatformError::Sdl(e.to_string()));
-        });
-        outcome.map_err(|e| PlatformError::Sdl(e.to_string()))?;
-        saved
-    }
-
-    /// Draw the pause book to the window: two pages, not warped by the tube,
-    /// replacing the whole window rather than sharing it with the cabinet
-    /// (plan §3.2/§3.4), plus its own clickable "Continuar" button — mouse/
-    /// gamepad only, no keyboard (plan revision: the frame-step button that
-    /// used to sit next to it is gone, a dev-only leftover nobody used
-    /// through the actual UI).
-    pub fn present_pause(&mut self) {
-        let (real_w, real_h) = self.canvas.output_size().unwrap_or((1280, 720));
-        let rect = cabinet_canvas_rect(real_w, real_h);
-        self.canvas_rect = rect;
         self.canvas
             .set_draw_color(Color::RGB(RECESS.0, RECESS.1, RECESS.2));
         self.canvas.clear();
-        self.canvas.set_viewport(Some(rect));
-        self.pause_buttons = draw_pause_book(
-            &mut self.canvas,
-            &mut self.font,
-            &self.images,
-            self.pause.as_ref(),
-            rect.width(),
-            rect.height(),
-        );
-        // O nameplate (app + core) nas outras telas do chin, também aqui —
-        // (plan revision: "a versão do app e a do pcsx em todas as telas").
-        self.update_arrows = draw_brand(
-            &mut self.canvas,
-            &mut self.font,
-            rect,
-            real_h,
-            self.nameplate.as_str(),
-            self.nameplate_updates,
-        );
+        self.canvas.set_viewport(Some(self.canvas_rect));
+        let full = self.mesh_2d();
+        match signal {
+            Signal::None => {}
+            Signal::Static(level) => {
+                self.update_noise_tex(level);
+                if let Some(nt) = &self.noise_tex {
+                    let _ =
+                        self.canvas
+                            .render_geometry(&full.verts, Some(&nt.tex), &full.indices[..]);
+                }
+                // Sem sinal o "AV 1" fica o tempo todo, como numa TV parada
+                // na entrada composta.
+                chrome::draw_av_osd(&mut self.glass_pen());
+            }
+            Signal::Game(aspect) => {
+                self.tube.aspect = resolve_aspect(aspect);
+                self.ensure_mesh(fit_aspect_in(self.screen, self.tube.aspect));
+                if let (Some(src), Some(mesh)) = (&self.src, &self.mesh) {
+                    let _ =
+                        self.canvas
+                            .render_geometry(&mesh.verts, Some(&src.tex), &mesh.indices[..]);
+                }
+                if self.ch3_until.is_some() {
+                    chrome::draw_av_osd(&mut self.glass_pen());
+                }
+            }
+        }
+        if let (Some(alpha), Some(st)) = (glass, &self.screen_tex) {
+            if alpha >= 1.0 {
+                let _ = self
+                    .canvas
+                    .render_geometry(&full.verts, Some(&st.tex), &full.indices[..]);
+            } else if alpha > 0.0 {
+                let mesh = build_crt_mesh(self.screen, alpha);
+                let _ = self
+                    .canvas
+                    .render_geometry(&mesh.verts, Some(&st.tex), &mesh.indices[..]);
+            }
+        }
+        self.draw_burn();
+        self.draw_tv_glass_before_bezel(&full);
+        self.mesh_2d = Some(full);
+        if let Some(b) = &self.bezel {
+            let _ = self.canvas.render_geometry(&b.verts, None, &b.indices[..]);
+        }
+        self.draw_side(side, panel);
         self.canvas.set_viewport(None);
-        self.present_and_time();
     }
 
-    /// Like [`Cabinet::present_pause`] but composited into an offscreen
-    /// target and saved as a BMP (headless preview).
-    pub fn capture_pause_bmp(&mut self, path: &std::path::Path) -> Result<(), PlatformError> {
-        let (real_w, real_h) = self.canvas.output_size().unwrap_or((1280, 720));
-        let rect = cabinet_canvas_rect(real_w, real_h);
-        let mut target = self
-            .canvas
-            .create_texture_target(SdlFormat::RGBA32, real_w, real_h)
-            .map_err(|e| PlatformError::Sdl(e.to_string()))?;
-        let pause = self.pause.as_ref();
-        let font = &mut self.font;
-        let images = &self.images;
-        let mut saved: Result<(), PlatformError> = Ok(());
-        let outcome = self.canvas.with_texture_canvas(&mut target, |c| {
-            c.set_draw_color(Color::RGB(RECESS.0, RECESS.1, RECESS.2));
-            c.clear();
-            c.set_viewport(Some(rect));
-            let _ = draw_pause_book(c, font, images, pause, rect.width(), rect.height());
-            c.set_viewport(None);
-            saved = c
-                .read_pixels(None::<Rect>)
-                .and_then(|s| s.save_bmp(path))
-                .map_err(|e| PlatformError::Sdl(e.to_string()));
+    /// O painel ao lado da TV, com os cliques dele registrados.
+    fn draw_side(&mut self, side: Side, rect: Rect) {
+        self.update_arrows = (None, None);
+        let (canvas, font, images) = (&mut self.canvas, &mut self.font, &self.images);
+        match side {
+            Side::Game => {
+                let view = PanelView {
+                    spin: self.spin,
+                    session: self.session,
+                    core_prompt: self.idle_core_prompt.as_deref(),
+                    dev_mode: self.dev_mode,
+                    core_status: self.core_status.as_deref(),
+                    nameplate: &self.nameplate,
+                    updates: self.nameplate_updates,
+                };
+                (self.panel_buttons, self.update_arrows) =
+                    draw_panel(canvas, font, images, self.panel.as_ref(), rect, &view);
+            }
+            Side::Shelf => {
+                self.shelf_buttons =
+                    draw_shelf_panel(canvas, font, images, self.shelf_panel.as_ref(), rect);
+            }
+            Side::Settings => {
+                self.settings_buttons =
+                    draw_settings_panel(canvas, font, images, self.settings_panel.as_ref(), rect);
+            }
+        }
+    }
+
+    /// O sinal que fica atrás do caderno e dos diálogos: o quadro parado do
+    /// jogo com o console ligado, a tela sem sinal com ele desligado.
+    fn backdrop(&self, wanted: ModalBackdrop) -> Signal {
+        match wanted {
+            ModalBackdrop::Static(level) => Signal::Static(level),
+            ModalBackdrop::Frame { aspect_ratio } if self.src.is_some() => {
+                Signal::Game(aspect_ratio)
+            }
+            ModalBackdrop::Frame { .. } => Signal::Static(0.0),
+        }
+    }
+
+    /// Desenha por cima do vidro pronto, sem a curva do tubo, na área de
+    /// [`FLAT_W`]×[`FLAT_H`] que cabe nele. Os cliques saem em pixels do
+    /// gabinete.
+    fn draw_flat<R>(&mut self, draw: impl FnOnce(&mut Pen) -> R) -> R {
+        let g = self.screen;
+        let (gw, gh) = (g.width() as f32, g.height() as f32);
+        let k = (gw / FLAT_W).min(gh / FLAT_H);
+        let x = g.x() as f32 + (gw - FLAT_W * k) / 2.0;
+        let y = g.y() as f32 + (gh - FLAT_H * k) / 2.0;
+        // `draw_scene` devolve o viewport da janela inteira; numa ultrawide o
+        // gabinete fica centrado entre faixas, e é nele que o vidro mede (e
+        // que os cliques chegam, ver `window_to_output`).
+        let prev = self.canvas.viewport();
+        self.canvas.set_viewport(Some(self.canvas_rect));
+        let (canvas, font, images) = (&mut self.canvas, &mut self.font, &self.images);
+        let out = draw(&mut Pen::new(canvas, font, images, (x, y), k));
+        self.canvas.set_viewport(Some(prev));
+        out
+    }
+
+    /// O diálogo aberto sobre o jogo escurecido; o resto da interface não
+    /// muda. A tela dos memory cards enche o vidro e segue a curva dele; os
+    /// cartões são chapados.
+    fn modal_scene(&mut self, backdrop: ModalBackdrop) {
+        let signal = self.backdrop(backdrop);
+        let modal = self.modal.take();
+        self.modal_buttons.clear();
+        self.modal_curved = false;
+        let cards = modal.as_ref().filter(|m| m.draft.is_none());
+        if let Some(cards) = cards.and_then(|m| m.cards.as_ref()) {
+            let mut buttons = Vec::new();
+            let draw = |d: &mut Screen| buttons = draw_cards(&mut d.pen(GLASS_W), cards);
+            self.paint_glass((0, 0, 0, 178), draw);
+            self.draw_scene(signal, Some(1.0), Side::Game);
+            self.modal_buttons = buttons;
+            self.modal_curved = true;
+        } else {
+            self.paint_glass((0, 0, 0, 178), |_| {});
+            self.draw_scene(signal, Some(1.0), Side::Game);
+            if let Some(modal) = &modal {
+                self.modal_buttons = self.draw_flat(|p| draw_modal(p, modal));
+            }
+            self.draw_osk();
+        }
+        self.modal = modal;
+    }
+
+    pub fn present_modal(&mut self, backdrop: ModalBackdrop) {
+        self.modal_scene(backdrop);
+        self.present_tube();
+    }
+
+    /// [`Cabinet::present_modal`] num BMP, sobre o último quadro.
+    pub fn capture_modal_bmp(&mut self, path: &std::path::Path) -> Result<(), PlatformError> {
+        self.capture(path, |c| {
+            c.modal_scene(ModalBackdrop::Frame {
+                aspect_ratio: 4.0 / 3.0,
+            })
+        })
+    }
+
+    fn pause_scene(&mut self) {
+        let signal = self.backdrop(ModalBackdrop::Frame {
+            aspect_ratio: 4.0 / 3.0,
         });
-        outcome.map_err(|e| PlatformError::Sdl(e.to_string()))?;
+        self.paint_glass((0, 0, 0, 178), |_| {});
+        self.draw_scene(signal, Some(1.0), Side::Game);
+        let pause = self.pause.take();
+        self.pause_buttons = match &pause {
+            Some(pause) => self.draw_flat(|p| draw_pause_book(p, pause)),
+            None => Vec::new(),
+        };
+        self.pause = pause;
+        self.draw_osk();
+    }
+
+    /// Mostra o teclado na tela sobre o diálogo ou o caderno em edição, com
+    /// o texto e o título do campo; `None` o tira.
+    pub fn set_osk(&mut self, osk: Option<(&Osk, &TextField, &str)>) {
+        self.osk = osk.map(|(o, f, title)| (o.clone(), f.clone(), title.to_string()));
+    }
+
+    fn draw_osk(&mut self) {
+        if let Some((osk, field, title)) = self.osk.take() {
+            self.draw_flat(|p| osk.draw(p, (FLAT_W, FLAT_H), &field, &title));
+            self.osk = Some((osk, field, title));
+        }
+    }
+
+    /// O caderno aberto dentro da TV, com o console e o painel no lugar.
+    pub fn present_pause(&mut self) {
+        self.pause_scene();
+        self.present_tube();
+    }
+
+    /// [`Cabinet::present_pause`] num BMP.
+    pub fn capture_pause_bmp(&mut self, path: &std::path::Path) -> Result<(), PlatformError> {
+        self.capture(path, |c| c.pause_scene())
+    }
+
+    /// Só para os exemplos de foto: o tamanho em pixels das capturas, quando
+    /// não é o da janela (uma janela mais alta que a tela é cortada pelo
+    /// sistema; o dobro da largura dela fotografa como numa tela Retina).
+    #[doc(hidden)]
+    pub fn set_capture_size(&mut self, size: Option<(u32, u32)>) {
+        self.capture_size = size;
+    }
+
+    /// Roda `render` com a janela trocada por uma textura do tamanho lógico
+    /// dela e salva o resultado num BMP: a mesma cena que iria para a tela,
+    /// sem depender de a janela estar visível.
+    pub(super) fn capture(
+        &mut self,
+        path: &std::path::Path,
+        render: impl FnOnce(&mut Self),
+    ) -> Result<(), PlatformError> {
+        let sdl = |e: sdl3::Error| PlatformError::Sdl(e.to_string());
+        let (w, h) = match self.capture_size {
+            Some(size) => size,
+            None => self.out_size_or((1280, 720)),
+        };
+        let target = self
+            .canvas
+            .create_texture_target(SdlFormat::RGBA32, w, h)
+            .map(Tex::new)
+            .map_err(|e| PlatformError::Sdl(e.to_string()))?;
+        let set_target = |c: &WindowCanvas, tex: *mut sdl3::sys::render::SDL_Texture| {
+            // SAFETY: o renderer é o da janela, vivo enquanto `self` vive, e
+            // `target` só é destruída depois de o alvo voltar à janela.
+            unsafe { sdl3::sys::render::SDL_SetRenderTarget(c.raw(), tex) }
+        };
+        if !set_target(&self.canvas, target.raw()) {
+            return Err(sdl(sdl3::get_error()));
+        }
+        render(self);
+        self.draw_tv_overlay();
+        let saved = self
+            .canvas
+            .read_pixels(None::<Rect>)
+            .and_then(|s| s.save_bmp(path))
+            .map_err(sdl);
+        set_target(&self.canvas, std::ptr::null_mut());
+        // A cena seguinte refaz a escala e os buffers para a janela.
+        self.out_size_or((1280, 720));
         saved
     }
 
@@ -203,39 +361,22 @@ impl Cabinet {
         self.images.contains_key(&id)
     }
 
-    /// O tamanho do buffer 2D que o `paint_shelf` usa (canvas − painel −
-    /// bezel) — o MESMO espaço que a tela de setup desenha e hit-testa.
-    /// Diferente do [`Self::screen_size`] (canvas cheio): em ultrawide o
-    /// painel estreita o buffer e os rects divergem se um lado usar um.
-    pub fn shelf_buffer_size(&self) -> (u32, u32) {
-        let (real_w, real_h) = self.canvas.output_size().unwrap_or((1280, 720));
-        let rect = cabinet_canvas_rect(real_w, real_h);
-        let cab_w = rect
-            .width()
-            .saturating_sub(panel_rect(rect.width(), rect.height()).width());
-        let s = screen_area(cab_w, rect.height());
-        (s.width(), s.height())
-    }
-
-    /// Size of the recessed screen area — what the selector lays itself out in.
-    pub fn screen_size(&self) -> (u32, u32) {
-        let (real_w, real_h) = self.canvas.output_size().unwrap_or((1280, 720));
-        let rect = cabinet_canvas_rect(real_w, real_h);
-        let s = screen_area(rect.width(), rect.height());
-        (s.width(), s.height())
-    }
-
-    /// Like [`Cabinet::screen_size`], but for the shelf specifically (plan
-    /// revision): the tube's own area minus the flat side panel, since the
-    /// shelf's grid and the game's video now share the exact same split
-    /// (`panel_rect` carved out of `cabinet_canvas_rect` first) instead of
-    /// the panel living inside the warped buffer.
-    pub fn shelf_screen_size(&self) -> (u32, u32) {
-        let (real_w, real_h) = self.canvas.output_size().unwrap_or((1280, 720));
+    /// O tamanho do vidro da TV em pontos — o espaço em que toda tela
+    /// desenha e recebe clique, o mesmo em todas elas.
+    pub fn glass_size(&self) -> (u32, u32) {
+        let (real_w, real_h) = match self.capture_size {
+            Some((w, h)) => {
+                let k = (w as f32 / self.canvas.window().size().0.max(1) as f32).max(1.0);
+                ((w as f32 / k).round() as u32, (h as f32 / k).round() as u32)
+            }
+            None => logical_output(&self.canvas).unwrap_or((1280, 720)),
+        };
         let rect = cabinet_canvas_rect(real_w, real_h);
         let (out_w, out_h) = (rect.width(), rect.height());
-        let cab_w = out_w.saturating_sub(panel_rect(out_w, out_h).width());
-        let s = screen_area(cab_w, out_h);
+        let s = tube_area(
+            out_w.saturating_sub(panel_rect(out_w, out_h).width()),
+            out_h,
+        );
         (s.width(), s.height())
     }
 
@@ -247,14 +388,12 @@ impl Cabinet {
         self.present_tube();
     }
 
-    /// A cena inteira do gameplay (tubo com o quadro, bezel, marca, OSD,
-    /// painel, fechar/minimizar) desenhada no backbuffer — SEM apresentar.
-    /// O `present_frame` chama isto e apresenta; o `present_modal` reusa
-    /// para compor o dialog POR CIMA da última cena (a interface não muda).
+    /// O jogo rodando: sobe o quadro e desenha a janela, sem apresentar.
     pub(super) fn render_frame_scene(&mut self, frame: &FrameRef, aspect_ratio: f32) {
         self.ensure_src(frame.width, frame.height, frame.format);
         self.upload(frame);
-        self.render_frame_scene_last(aspect_ratio);
+        self.tube.sample_frame(frame);
+        self.draw_scene(Signal::Game(aspect_ratio), None, Side::Game);
     }
 
     /// Um passo da RAMPA do motor do leitor — o disco gira a 420 °/s com o
@@ -291,181 +430,15 @@ impl Cabinet {
         }
     }
 
-    /// O quadro JÁ carregado (`self.src`, retido pelo `present_frame`),
-    /// redesenhado na cena completa — o backdrop do modal em jogo.
-    pub(super) fn render_frame_scene_last(&mut self, aspect_ratio: f32) {
-        let spinning = self
-            .panel
-            .as_ref()
-            .is_some_and(|p| p.has_cartridge && p.powered && !p.lid_open);
-        self.tick_spin(spinning);
-        let (real_w, real_h) = self.canvas.output_size().unwrap_or((1280, 720));
-        let canvas_rect = cabinet_canvas_rect(real_w, real_h);
-        self.canvas_rect = canvas_rect;
-        let (out_w, out_h) = (canvas_rect.width(), canvas_rect.height());
-        let panel = panel_rect(out_w, out_h);
-        let cab_w = out_w.saturating_sub(panel.width());
-        let screen = screen_area(cab_w, out_h);
-        self.screen = screen;
-        let dst = fit_aspect_in(screen, resolve_aspect(aspect_ratio));
-        self.ensure_mesh(dst);
-        self.ensure_bezel(cab_w, out_h, dst);
-
-        self.canvas
-            .set_draw_color(Color::RGB(RECESS.0, RECESS.1, RECESS.2));
-        self.canvas.clear();
-        self.canvas.set_viewport(Some(canvas_rect));
-
-        let src = self.src.take().unwrap();
-        let mesh = self.mesh.take().unwrap();
-        let bezel = self.bezel.take().unwrap();
-        let _ = self
-            .canvas
-            .render_geometry(&mesh.verts, Some(&src.tex), &mesh.indices[..]);
-        self.draw_tv_glass_before_bezel(&mesh);
-        let _ = self
-            .canvas
-            .render_geometry(&bezel.verts, None, &bezel.indices[..]);
-        self.src = Some(src);
-        self.mesh = Some(mesh);
-        self.bezel = Some(bezel);
-
-        self.update_arrows = draw_brand(
-            &mut self.canvas,
-            &mut self.font,
-            self.screen,
-            out_h,
-            &self.nameplate,
-            self.nameplate_updates,
-        );
-        self.draw_osd_front();
-        // The timed "CH 3" flash (plan revision): power-on shows the channel
-        // banner over the picture for a few seconds, then it's gone. Expired
-        // deadlines clear here so the banner truly disappears from the frame
-        // instead of relying on the next flash.
-        if self.ch3_until.is_some_and(|until| Instant::now() >= until) {
-            self.ch3_until = None;
-        }
-        if self.ch3_until.is_some() {
-            draw_ch3_osd(&mut self.canvas, &mut self.font, self.screen);
-        }
-        // The picture is back, so any queued hiss goes — cut, not faded
-        // (same rule the power bursts use for their own buzz).
-        if let Some(h) = &self.hiss {
-            h.clear();
-        }
-        // Fechar/minimizar on every screen, gameplay included (plan
-        // revision: "mostrar o fechar e minimizar em todas as telas").
-        self.close_button = draw_close_button(&mut self.canvas, &mut self.font);
-        self.minimize_button = draw_minimize_button(&mut self.canvas, &mut self.font);
-        self.panel_buttons = draw_panel(
-            &mut self.canvas,
-            &mut self.font,
-            &self.images,
-            self.panel.as_ref(),
-            self.spin,
-            panel,
-            self.session,
-            self.idle_core_prompt.as_deref(),
-            self.dev_mode,
-            self.core_status.as_deref(),
-        );
-        // Painel de desempenho do modo dev: NA MOLDURA, na faixa acima da
-        // tela (o "queixo de cima"), centralizado sobre a TV — por último,
-        // ainda dentro do viewport do gabinete.
-        if self.perf_overlay {
-            let line = perf_line(self.perf_fps, self.perf_cpu, self.perf_ram_mb);
-            let band = (canvas_rect.top(), self.screen.top() - canvas_rect.top());
-            draw_perf_overlay(&mut self.canvas, &mut self.font, self.screen, band, &line);
-        }
-        self.canvas.set_viewport(None);
-    }
-
-    /// Render one frame into an offscreen target and save it as a BMP. Works
-    /// headless (a background window never composites on macOS), so the real
-    /// output — cabinet, CRT warp and all — can be eyeballed without a window.
+    /// [`Cabinet::present_frame`] num BMP: a janela como ela sai, moldura,
+    /// curva e painel, mesmo sem janela visível.
     pub fn capture_bmp(
         &mut self,
         frame: &FrameRef,
         aspect_ratio: f32,
         path: &std::path::Path,
     ) -> Result<(), PlatformError> {
-        self.ensure_src(frame.width, frame.height, frame.format);
-        self.upload(frame);
-
-        let (real_w, real_h) = self
-            .canvas
-            .output_size()
-            .unwrap_or((frame.width, frame.height));
-        let canvas_rect = cabinet_canvas_rect(real_w, real_h);
-        self.canvas_rect = canvas_rect;
-        let (out_w, out_h) = (canvas_rect.width(), canvas_rect.height());
-        let panel = panel_rect(out_w, out_h);
-        let cab_w = out_w.saturating_sub(panel.width());
-        let screen = screen_area(cab_w, out_h);
-        self.screen = screen;
-        let dst = fit_aspect_in(screen, resolve_aspect(aspect_ratio));
-        self.ensure_mesh(dst);
-        self.ensure_bezel(cab_w, out_h, dst);
-
-        let mut target = self
-            .canvas
-            .create_texture_target(SdlFormat::RGBA32, real_w, real_h)
-            .map_err(|e| PlatformError::Sdl(e.to_string()))?;
-
-        let src = self.src.take().unwrap();
-        let mesh = self.mesh.take().unwrap();
-        let bezel = self.bezel.take().unwrap();
-        let panel_info = self.panel.as_ref();
-        let session = self.session;
-        let idle_core_prompt = self.idle_core_prompt.as_deref();
-        let dev_mode = self.dev_mode;
-        let core_status = self.core_status.as_deref();
-        let osd = self.osd_for_capture();
-        let font = &mut self.font;
-        let images = &self.images;
-        let nameplate = self.nameplate.as_str();
-        let nameplate_updates = self.nameplate_updates;
-        let mut saved: Result<(), PlatformError> = Ok(());
-        let outcome = self.canvas.with_texture_canvas(&mut target, |c| {
-            c.set_draw_color(Color::RGB(RECESS.0, RECESS.1, RECESS.2));
-            c.clear();
-            c.set_viewport(Some(canvas_rect));
-            let _ = c.render_geometry(&mesh.verts, Some(&src.tex), &mesh.indices[..]);
-            let _ = c.render_geometry(&bezel.verts, None, &bezel.indices[..]);
-            let _ = draw_brand(c, font, screen, out_h, nameplate, nameplate_updates);
-            match &osd {
-                ChinOsd::Notify { lines, badge } => {
-                    draw_chin_osd(c, font, images, screen, out_h, nameplate, lines, *badge);
-                }
-                ChinOsd::Ra { hardcore } => {
-                    draw_chin_ra(c, font, images, screen, out_h, nameplate, *hardcore);
-                }
-                ChinOsd::None => {}
-            }
-            draw_panel(
-                c,
-                font,
-                images,
-                panel_info,
-                self.spin,
-                panel,
-                session,
-                idle_core_prompt,
-                dev_mode,
-                core_status,
-            );
-            c.set_viewport(None);
-            saved = c
-                .read_pixels(None::<Rect>)
-                .and_then(|s| s.save_bmp(path))
-                .map_err(|e| PlatformError::Sdl(e.to_string()));
-        });
-        self.src = Some(src);
-        self.mesh = Some(mesh);
-        self.bezel = Some(bezel);
-        outcome.map_err(|e| PlatformError::Sdl(e.to_string()))?;
-        saved
+        self.capture(path, |c| c.render_frame_scene(frame, aspect_ratio))
     }
 
     pub(super) fn upload(&mut self, frame: &FrameRef) {
@@ -519,6 +492,7 @@ impl Cabinet {
             let mut tex = self
                 .canvas
                 .create_texture_streaming(format.sdl(), w, h)
+                .map(Tex::new)
                 .expect("create streaming texture");
             tex.set_scale_mode(SdlScaleMode::Linear);
             self.src = Some(SrcTexture { tex, w, h, format });
@@ -528,24 +502,22 @@ impl Cabinet {
     /// O mesh do caminho 2D em cache (a tela inteira, sem warp de aspecto):
     /// `mesh_2d` quando o tamanho confere, `None` para reconstruir.
     pub(super) fn mesh_2d(&mut self) -> CrtMesh {
-        let (w, h) = (self.screen.width(), self.screen.height());
         match &self.mesh_2d {
-            Some(m) if m.w == w && m.h == h => {}
+            Some(m) if m.dst == self.screen => {}
             _ => self.mesh_2d = Some(build_crt_mesh(self.screen, 1.0)),
         }
         self.mesh_2d.take().unwrap()
     }
 
     pub(super) fn ensure_mesh(&mut self, dst: Rect) {
-        let (w, h) = (dst.width(), dst.height());
-        if matches!(&self.mesh, Some(m) if m.w == w && m.h == h) {
+        if matches!(&self.mesh, Some(m) if m.dst == dst) {
             return;
         }
         self.mesh = Some(build_crt_mesh(dst, 1.0));
     }
 
     pub(super) fn ensure_bezel(&mut self, out_w: u32, out_h: u32, screen: Rect) {
-        let key = (out_w, out_h, screen.width(), screen.height());
+        let key = (out_w, out_h, screen);
         if matches!(&self.bezel, Some(b) if b.key == key) {
             return;
         }
@@ -557,17 +529,6 @@ impl Cabinet {
     // The selector draws flat 2D into an offscreen buffer the size of the tube
     // opening, which is then composited through the CRT mesh just like a game
     // frame — so the shelf bulges with the same tube.
-
-    /// Register/replace an image from tightly-packed RGBA8 (call between frames).
-    /// A logo do memory card: a arte da console logo com modulação PRETA —
-    /// o card desenhado no slot leva a marca em silhueta, como na foto do
-    /// card real (a Sony lá é cinza-escuro em relevo).
-    pub fn set_mc_logo(&mut self, w: u32, h: u32, rgba: &[u8]) {
-        self.set_image(MC_LOGO_IMG, w, h, rgba);
-        if let Some(img) = self.images.get_mut(&MC_LOGO_IMG) {
-            img.tex.set_color_mod(0, 0, 0);
-        }
-    }
 
     /// Atualiza uma imagem "viva" — redesenhada a cada quadro por quem a
     /// registra (a tela de baixa resolução do Cheater Fish): reaproveita a
@@ -583,7 +544,11 @@ impl Cabinet {
                 return;
             }
         }
-        let Ok(mut tex) = self.canvas.create_texture_static(SdlFormat::RGBA32, w, h) else {
+        let Ok(mut tex) = self
+            .canvas
+            .create_texture_static(SdlFormat::RGBA32, w, h)
+            .map(Tex::new)
+        else {
             return;
         };
         if tex.update(None, rgba, (w * 4) as usize).is_err() {
@@ -597,7 +562,9 @@ impl Cabinet {
                 tex,
                 w,
                 h,
+                content: (0, 0, w, h),
                 vazado: false,
+                mips: Vec::new(),
             },
         );
     }
@@ -656,7 +623,23 @@ impl Cabinet {
         } else {
             rgba
         };
-        let mut tex = match self.canvas.create_texture_static(SdlFormat::RGBA32, w, h) {
+        self.upload_image(id, (w, h), rgba, vazado);
+    }
+
+    /// Como [`Cabinet::set_image`], com os pixels exatamente como vieram: para
+    /// brilhos e sombras, em que o cinza translúcido é o desenho.
+    pub fn set_soft_image(&mut self, id: u64, w: u32, h: u32, rgba: &[u8]) {
+        if w > 0 && h > 0 && rgba.len() >= (w * h * 4) as usize {
+            self.upload_image(id, (w, h), rgba, true);
+        }
+    }
+
+    fn upload_image(&mut self, id: u64, (w, h): (u32, u32), rgba: &[u8], vazado: bool) {
+        let mut tex = match self
+            .canvas
+            .create_texture_static(SdlFormat::RGBA32, w, h)
+            .map(Tex::new)
+        {
             Ok(t) => t,
             Err(e) => {
                 log::warn!("cabinet: texture {w}x{h}: {e}");
@@ -668,7 +651,23 @@ impl Cabinet {
         }
         tex.set_blend_mode(BlendMode::Blend);
         tex.set_scale_mode(SdlScaleMode::Linear);
-        self.images.insert(id, ImgTex { tex, w, h, vazado });
+        let mips = build_mips(&mut self.canvas, &mut tex, w, h);
+        self.images.insert(
+            id,
+            ImgTex {
+                tex,
+                w,
+                h,
+                content: content_bbox(w, h, rgba),
+                vazado,
+                mips,
+            },
+        );
+    }
+
+    /// Solta uma imagem registrada.
+    pub fn remove_image(&mut self, id: u64) {
+        self.images.remove(&id);
     }
 
     /// A imagem `id` tem transparência de verdade (fundo vazado) — ver
@@ -677,139 +676,89 @@ impl Cabinet {
         self.images.get(&id).is_some_and(|img| img.vazado)
     }
 
-    /// Draw a 2D frame: `draw` renders into a screen-sized buffer (coords
-    /// 0..screen), which is then warped through the tube, framed and presented.
-    pub fn frame_2d<F: FnOnce(&mut Screen)>(&mut self, bg: (u8, u8, u8), draw: F) {
-        self.paint_2d(bg, draw);
-        self.composite_screen();
+    /// Uma tela dentro do vidro com o painel da tela inicial (ou do jogo) ao
+    /// lado: `draw` pinta num buffer do tamanho do vidro
+    /// ([`Cabinet::glass_size`]), que passa pela curva do tubo.
+    pub fn frame_idle_2d<F: FnOnce(&mut Screen)>(&mut self, bg: (u8, u8, u8), draw: F) {
+        self.glass_scene(bg, draw, Side::Game);
         self.present_tube();
     }
 
-    /// Like [`Cabinet::frame_2d`], but for the shelf specifically (plan
-    /// revision): `draw` only ever sees the narrower grid area (the panel
-    /// column is reserved first), and the shelf's own info panel is drawn
-    /// flat, outside the tube's warp, right after it.
+    /// Como [`Cabinet::frame_idle_2d`], com o painel da estante.
     pub fn frame_shelf<F: FnOnce(&mut Screen)>(&mut self, bg: (u8, u8, u8), draw: F) {
-        self.paint_shelf(bg, draw);
-        self.composite_shelf();
+        self.glass_scene(bg, draw, Side::Shelf);
         self.present_tube();
     }
 
-    /// Like [`Cabinet::frame_2d`] but composited into an offscreen target and
-    /// saved as a BMP (headless — a background window never composites on macOS).
-    pub fn capture_2d<F: FnOnce(&mut Screen)>(
+    /// Como [`Cabinet::frame_idle_2d`], com o painel das configurações.
+    pub fn frame_settings<F: FnOnce(&mut Screen)>(&mut self, bg: (u8, u8, u8), draw: F) {
+        self.glass_scene(bg, draw, Side::Settings);
+        self.present_tube();
+    }
+
+    pub fn capture_idle_2d<F: FnOnce(&mut Screen)>(
         &mut self,
         bg: (u8, u8, u8),
         draw: F,
         path: &std::path::Path,
     ) -> Result<(), PlatformError> {
-        self.paint_2d(bg, draw);
-
-        let (ww, wh) = self.canvas.output_size().unwrap_or((1280, 720));
-        let canvas_rect = self.canvas_rect;
-        let screen = self.screen;
-        let mesh = build_crt_mesh(screen, 1.0);
-        let mut target = self
-            .canvas
-            .create_texture_target(SdlFormat::RGBA32, ww, wh)
-            .map_err(|e| PlatformError::Sdl(e.to_string()))?;
-        let st = self.screen_tex.take().unwrap();
-        let bezel = self.bezel.take().unwrap();
-        let font = &mut self.font;
-        let nameplate = self.nameplate.as_str();
-        let nameplate_updates = self.nameplate_updates;
-        let mut close_button = self.close_button;
-        let mut minimize_button = self.minimize_button;
-        let mut saved: Result<(), PlatformError> = Ok(());
-        let outcome = self.canvas.with_texture_canvas(&mut target, |c| {
-            c.set_draw_color(Color::RGB(RECESS.0, RECESS.1, RECESS.2));
-            c.clear();
-            c.set_viewport(Some(canvas_rect));
-            let _ = c.render_geometry(&mesh.verts, Some(&st.tex), &mesh.indices[..]);
-            let _ = c.render_geometry(&bezel.verts, None, &bezel.indices[..]);
-            draw_brand(
-                c,
-                font,
-                screen,
-                canvas_rect.height(),
-                nameplate,
-                nameplate_updates,
-            );
-            close_button = draw_close_button(c, font);
-            minimize_button = draw_minimize_button(c, font);
-            c.set_viewport(None);
-            saved = c
-                .read_pixels(None::<Rect>)
-                .and_then(|s| s.save_bmp(path))
-                .map_err(|e| PlatformError::Sdl(e.to_string()));
-        });
-        self.close_button = close_button;
-        self.minimize_button = minimize_button;
-        self.screen_tex = Some(st);
-        self.bezel = Some(bezel);
-        outcome.map_err(|e| PlatformError::Sdl(e.to_string()))?;
-        saved
+        self.capture(path, |c| c.glass_scene(bg, draw, Side::Game))
     }
 
-    /// Like [`Cabinet::capture_2d`], but for the shelf specifically (plan
-    /// revision) — reserves the panel column like `frame_shelf` does, and
-    /// draws the flat info panel into the same offscreen target so the BMP
-    /// matches what a real window would show.
     pub fn capture_shelf<F: FnOnce(&mut Screen)>(
         &mut self,
         bg: (u8, u8, u8),
         draw: F,
         path: &std::path::Path,
     ) -> Result<(), PlatformError> {
-        self.paint_shelf(bg, draw);
+        self.capture(path, |c| c.glass_scene(bg, draw, Side::Shelf))
+    }
 
-        let (ww, wh) = self.canvas.output_size().unwrap_or((1280, 720));
-        let canvas_rect = self.canvas_rect;
-        let panel = panel_rect(canvas_rect.width(), canvas_rect.height());
-        let screen = self.screen;
-        let mesh = build_crt_mesh(screen, 1.0);
-        let mut target = self
-            .canvas
-            .create_texture_target(SdlFormat::RGBA32, ww, wh)
-            .map_err(|e| PlatformError::Sdl(e.to_string()))?;
-        let st = self.screen_tex.take().unwrap();
-        let bezel = self.bezel.take().unwrap();
-        let font = &mut self.font;
-        let images = &self.images;
-        let shelf_panel = self.shelf_panel.as_ref();
-        let nameplate = self.nameplate.as_str();
-        let nameplate_updates = self.nameplate_updates;
-        let mut close_button = self.close_button;
-        let mut minimize_button = self.minimize_button;
-        let mut saved: Result<(), PlatformError> = Ok(());
-        let outcome = self.canvas.with_texture_canvas(&mut target, |c| {
-            c.set_draw_color(Color::RGB(RECESS.0, RECESS.1, RECESS.2));
+    pub fn capture_settings<F: FnOnce(&mut Screen)>(
+        &mut self,
+        bg: (u8, u8, u8),
+        draw: F,
+        path: &std::path::Path,
+    ) -> Result<(), PlatformError> {
+        self.capture(path, |c| c.glass_scene(bg, draw, Side::Settings))
+    }
+
+    fn glass_scene<F: FnOnce(&mut Screen)>(&mut self, bg: (u8, u8, u8), draw: F, side: Side) {
+        self.paint_glass((bg.0, bg.1, bg.2, 255), draw);
+        self.draw_scene(Signal::None, Some(1.0), side);
+    }
+
+    /// Pinta `draw` no buffer do vidro, sobre `bg` (que pode ser
+    /// translúcido: o sinal da TV aparece por baixo).
+    pub(super) fn paint_glass<F: FnOnce(&mut Screen)>(&mut self, bg: (u8, u8, u8, u8), draw: F) {
+        self.layout();
+        let (sw, sh) = (self.screen.width(), self.screen.height());
+        self.ensure_screen_tex(sw, sh);
+        let Self {
+            canvas,
+            screen_tex,
+            font,
+            images,
+            ..
+        } = self;
+        let Some(st) = screen_tex.as_mut() else {
+            return;
+        };
+        let k = st.w as f32 / sw.max(1) as f32;
+        let _ = canvas.with_texture_canvas(&mut st.tex, |c| {
+            let _ = c.set_scale(k, k);
+            c.set_blend_mode(BlendMode::Blend);
+            c.set_draw_color(Color::RGBA(bg.0, bg.1, bg.2, bg.3));
             c.clear();
-            c.set_viewport(Some(canvas_rect));
-            let _ = c.render_geometry(&mesh.verts, Some(&st.tex), &mesh.indices[..]);
-            let _ = c.render_geometry(&bezel.verts, None, &bezel.indices[..]);
-            draw_brand(
-                c,
+            draw(&mut Screen {
+                canvas: c,
                 font,
-                screen,
-                canvas_rect.height(),
-                nameplate,
-                nameplate_updates,
-            );
-            let _ = draw_shelf_panel(c, font, images, shelf_panel, panel);
-            close_button = draw_close_button(c, font);
-            minimize_button = draw_minimize_button(c, font);
-            c.set_viewport(None);
-            saved = c
-                .read_pixels(None::<Rect>)
-                .and_then(|s| s.save_bmp(path))
-                .map_err(|e| PlatformError::Sdl(e.to_string()));
+                images: &*images,
+                w: sw,
+                h: sh,
+            });
+            c.set_clip_rect(ClippingRect::None);
         });
-        self.close_button = close_button;
-        self.minimize_button = minimize_button;
-        self.screen_tex = Some(st);
-        self.bezel = Some(bezel);
-        outcome.map_err(|e| PlatformError::Sdl(e.to_string()))?;
-        saved
+        self.canvas.set_clip_rect(ClippingRect::None);
     }
 }

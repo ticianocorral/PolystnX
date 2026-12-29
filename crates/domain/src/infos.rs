@@ -6,10 +6,14 @@
 //! todas aqui.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::LazyLock;
 
+use serde::{Deserialize, Serialize};
+
 /// O que a tabela unificada sabe sobre um jogo.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct InfosData {
     /// Nome canônico ("Tekken 3 (USA)").
     pub name: String,
@@ -67,6 +71,15 @@ fn parse_table(text: &'static str) -> HashMap<&'static str, InfosData> {
 /// As infos do jogo da chave (serial ou CRC32, maiúscula ou minúscula).
 pub fn lookup(key: &str) -> Option<InfosData> {
     TABLE.get(key.to_ascii_uppercase().as_str()).cloned()
+}
+
+/// As infos do jogo em `path`: as gravadas no `.poly`, quando ele as tem;
+/// senão, as da tabela, pelo serial.
+pub fn for_game(serial: &str, path: &Path) -> Option<InfosData> {
+    crate::is_poly(path)
+        .then(|| crate::Poly::open(path).ok()?.infos())
+        .flatten()
+        .or_else(|| lookup(serial))
 }
 
 #[cfg(test)]

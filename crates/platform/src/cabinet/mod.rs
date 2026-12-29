@@ -6,7 +6,7 @@
 //! ever recreates the window. NTSC colour bleed is applied upstream
 //! (`polystnx-ntsc`).
 
-use std::borrow::Cow;
+use crate::tr;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -25,27 +25,37 @@ mod audio;
 mod chin;
 mod chrome;
 mod composite;
+mod console;
 mod geometry;
-mod label;
+pub mod kit;
+mod modal;
+mod osk;
 mod panel;
-mod panel_art;
 mod pause;
 mod picture;
 mod scenes;
 mod setters;
 mod shelf_scenes;
 mod text;
+mod tube;
 mod tvset;
+pub mod ui_font;
+pub(crate) mod ui_shapes;
 use self::chin::*;
 use self::chrome::*;
 use self::geometry::*;
+use self::kit::GLASS_W;
+use self::modal::draw_modal;
+pub use self::osk::{Osk, OskOutcome, TextField};
 use self::panel::*;
-use self::panel_art::*;
-use self::pause::*;
+use self::pause::draw_pause_book;
 pub use self::picture::Picture;
 use self::text::*;
+use self::tube::Tube;
+pub use self::tube::{TvSound, TvSpeaker};
 use self::tvset::*;
 pub use self::tvset::{TvControl, TvPower};
+use self::ui_font::Fonts;
 
 /// CRT tube shape. `WARP` is how hard the edges bow (0 = flat); `VIGNETTE` is
 /// how much the corners darken; `GRID` is the mesh resolution.
@@ -56,9 +66,9 @@ const CRT_GRID: usize = 32;
 /// Cabinet around the tube. The screen is inset from the window by these
 /// fractions (a bit more at the bottom for the "chin"); everything outside is
 /// the cabinet face, chamfered down to a near-black recess at the screen edge.
-const BEZEL_SIDE: f32 = 0.070;
-const BEZEL_TOP: f32 = 0.070;
-const BEZEL_CHIN: f32 = 0.110;
+const BEZEL_SIDE: f32 = 0.012;
+const BEZEL_TOP: f32 = 0.050;
+const BEZEL_CHIN: f32 = 0.085;
 /// Cabinet face — dark warm-grey plastic. Reads as a surface, still far darker
 /// than a lit game screen (plan §3.2).
 const CABINET: (u8, u8, u8) = (40, 37, 33);
@@ -76,68 +86,33 @@ const PANEL_CARTRIDGE_IMG: u64 = u64::MAX - 4;
 /// revision — `assets/console.png`, set once via `Cabinet::set_console_logo`,
 /// not per-game).
 const PANEL_CONSOLE_LOGO_IMG: u64 = u64::MAX - 5;
-/// Reserved image-cache key for the console tag wordmark printed on the
-/// slot's loading base (plan revision — `assets/console-tag.png`, set once
-/// via `Cabinet::set_slot_tag`, not per-game).
-const SLOT_TAG_IMG: u64 = u64::MAX - 6;
 /// O leitor de CD real (foto recortada) — o placeholder sob o disco.
 pub const CD_READER_IMG: u64 = u64::MAX - 8;
 /// O vidro da tampa de acrílico (reflexos pré-renderizados com gradiente).
 pub const LID_GLASS_IMG: u64 = u64::MAX - 9;
 /// A mesa do spindle (onde o CD assenta) — desenhada girando com o disco.
 pub const CD_SEAT_IMG: u64 = u64::MAX - 10;
-/// A logo PolyStn do memory card desenhado no slot — a MESMA arte da
-/// console logo, com `set_color_mod` preto na textura (o desenho do card
-/// quer a marca em silhueta, não colorida).
-pub const MC_LOGO_IMG: u64 = u64::MAX - 11;
-
-/// The pause book: two pages, not warped by the tube — a dedicated screen
-/// (plan §3.2/§3.4), not cabinet furniture, so it replaces the whole window
-/// rather than sharing space with the panel/cartridge/brand.
-const PAUSE_MARGIN: f32 = 0.06;
-const PAUSE_GAP: f32 = 0.02;
-const PAUSE_TOP: f32 = 0.08;
+/// Os ícones dos saves do memory card escolhido: este id para o primeiro,
+/// e um a menos por save (até 15).
+const CARD_ICON_IMG: u64 = u64::MAX - 100;
 
 /// The side panel: a column of plain widgets beside the tube during play —
 /// not warped, drawn straight on the window (plan §2's presentation order,
 /// §3.2). A fixed fraction of the window, clamped so it neither disappears on
 /// a small window nor swallows a huge one.
-const PANEL_FRAC: f32 = 0.25;
+const PANEL_FRAC: f32 = 0.28125;
 const PANEL_MIN: u32 = 260;
-const PANEL_MAX: u32 = 520;
-const PANEL_BG: (u8, u8, u8) = (16, 15, 14);
-const PANEL_TEXT: (u8, u8, u8) = (225, 220, 210);
-const PANEL_DIM: (u8, u8, u8) = (140, 134, 124);
+const PANEL_MAX: u32 = 360;
+/// O teto do painel em telas altas (ver `panel_rect`).
+const PANEL_GROWN_MAX: u32 = 680;
 /// Warm amber for the idle screen's core warning (plan revision) — reads as
 /// "atenção" without shouting over the panel's own palette.
 const PANEL_WARN: (u8, u8, u8) = (228, 180, 90);
-/// Fill for a clickable panel button (`draw_button`) — a shade lighter than
-/// `PANEL_BG` so it reads as its own control, not flat background text.
-const PANEL_BTN_BG: (u8, u8, u8) = (34, 32, 29);
-
-/// O gabinete do PSX no painel: o console de frente, plástico cinza do
-/// SCPH-1001 — corpo, tampa com o hub ao centro, a fenda entre tampa e corpo
-/// por onde o disco entra, e a face com slots de memory card, portas de
-/// controle e o LED de power.
-const PSX_SHELL: (u8, u8, u8) = (176, 172, 162);
-const PSX_SHELL_EDGE: (u8, u8, u8) = (126, 122, 112);
-const PSX_LED_ON: (u8, u8, u8) = (110, 224, 130);
-const PSX_LED_OFF: (u8, u8, u8) = (56, 58, 54);
-/// O rótulo "POWER" gravado dentro do botão — verde escuro, como na foto
-/// de referência.
-const PSX_BTN_TEXT: (u8, u8, u8) = (52, 128, 74);
-/// O rótulo "OPEN" do botão de eject — azul escuro, mesmo tratamento.
-const PSX_BTN_OPEN: (u8, u8, u8) = (52, 82, 148);
-
-/// The set's own nameplate: a small wordmark printed into the chin, left of
-/// the cartridge — a touch lighter than the cabinet plastic, like an embossed
-/// badge rather than a lit label.
 /// The console's own brand name — the nameplate's default text before the
 /// app calls `Cabinet::set_nameplate` with its own version appended, and
 /// what the idle screen's panel falls back to in plain text when there's no
 /// logo image loaded (`draw_panel`'s idle branch).
 pub const BRAND: &str = "PolystnX";
-const BRAND_TEXT: (u8, u8, u8) = (92, 86, 78);
 
 /// Glyph cell (Noto Sans Mono, anti-aliased, rasterized once at boot into an
 /// atlas texture — see `build_font_atlas`), before scaling: 20px tall gives
@@ -199,7 +174,6 @@ struct CdNoise {
 }
 
 pub struct Cabinet {
-    canvas: WindowCanvas,
     /// Streaming texture at the incoming frame's resolution (game path).
     src: Option<SrcTexture>,
     /// Cached CRT mesh; rebuilt only when the game rect resizes.
@@ -229,7 +203,7 @@ pub struct Cabinet {
     /// (era reconstruído por frame — 1.089 vértices + índices descartados).
     mesh_2d: Option<CrtMesh>,
     /// 128 glyphs laid out horizontally, white on transparent (2D path).
-    font: Texture,
+    font: Fonts,
     images: HashMap<u64, ImgTex>,
     /// The current inner-screen rect (the tube opening).
     screen: Rect,
@@ -259,6 +233,8 @@ pub struct Cabinet {
     /// Clickable buttons on the modal dialog drawn last frame —
     /// `hit_modal_button` scans this, same pattern as `pause_buttons`.
     modal_buttons: Vec<(PanelButton, Rect)>,
+    /// Os botões acima seguem a curva do vidro (a tela dos memory cards).
+    modal_curved: bool,
     /// The shelf's own flat side panel content (plan revision) — `None`
     /// outside the shelf (game/idle screens keep using `panel` instead).
     shelf_panel: Option<ShelfPanelInfo>,
@@ -313,6 +289,10 @@ pub struct Cabinet {
     foley_busy_at: Instant,
     /// A TV: `None` = ligada; ver `tvset.rs`.
     tv_power: Option<TvPower>,
+    /// O que envelhece a TV: burn-in e os sons do aparelho.
+    tube: Tube,
+    /// O teclado na tela sobre o diálogo ou o caderno aberto.
+    osk: Option<(Osk, TextField, String)>,
     /// O menu OSD de imagem aberto: o item em ajuste e o último toque.
     tv_menu: Option<(usize, Instant)>,
     /// O foco do controle e quantos quadros ele ainda vale.
@@ -333,7 +313,7 @@ pub struct Cabinet {
     dead_glass: Option<DeadGlass>,
     /// A foto do tubo no instante em que o desligar começa (a imagem que se
     /// esmaga numa linha).
-    collapse_snap: Option<Texture>,
+    collapse_snap: Option<Tex>,
     /// O loop do leitor de CD (hesitação do core): stream dedicado com fade
     /// de entrada/saída — nunca corta o som no meio seco.
     cd_noise: Option<CdNoise>,
@@ -356,10 +336,6 @@ pub struct Cabinet {
     /// it once at startup (and again after a core swap) to also carry the
     /// app/core version, via `set_nameplate`.
     nameplate: String,
-    /// MOCK (design preview for the achievements notification — RetroAchievements
-    /// plan): lines drawn right-aligned in the chin, mirroring `set_nameplate`'s
-    /// block on the left. Throwaway scaffolding for `examples/ra_osd_mock.rs`;
-    /// the real feature (phase 4) replaces it with a timed OSD queue.
     /// Per-nameplate-line "tem update" flags (plan revision: "quando tiver
     /// update do app ou do PCSX Rearmed não mostrar mais a tela cheia e sim um
     /// icone verde no nameplate do lado de cada um") — `(app, core)`. When
@@ -372,17 +348,9 @@ pub struct Cabinet {
     /// abrir os fluxos de atualização (plan revision: "ao clicar no icone
     /// verde de atualizar, atualizar").
     update_arrows: (Option<Rect>, Option<Rect>),
-    /// The chin's OSD queue (plan: `docs/plano-retroachievements.md`,
-    /// fase 4) — "CONQUISTA DESBLOQUEADA" blocks drawn right-aligned in the
-    /// chin, front entry only, expiring by time; the next one slides in
-    /// after. Pushed by the runner on an unlock event.
+    /// A fila de avisos do queixo ("CARD EJETADO"...): só a frente aparece,
+    /// some por tempo e dá lugar à próxima.
     osd_queue: VecDeque<OsdEntry>,
-    /// The chin's persistent RetroAchievements badge: when the account is
-    /// on, the chin shows the RA mark + "ATIVADO" + the mode whenever the
-    /// OSD queue is empty — an unlock notification still takes the spot
-    /// while it lives, and the badge comes back when it expires. `None`
-    /// draws nothing (account off, or no cartridge in).
-    ra_status: Option<RaStatus>,
     /// O aviso residente do chin na abertura — "em qual binário eu estou?"
     /// (versão + renderer ativo) tem resposta na TV, não no log; caindo em
     /// software, o aviso degradado toma o lugar. `None` = prazo vencido.
@@ -395,53 +363,19 @@ pub struct Cabinet {
     perf_fps: u32,
     perf_cpu: Option<u32>,
     perf_ram_mb: Option<u32>,
-    /// Whether the top-left "fechar app" button is drawn/clickable this
-    /// screen (plan revision: "criar botao de fechar app no canto superior
-    /// esquerdo") — the idle/shelf/settings/history screens turn it on;
-    /// gameplay never does (Desligar/Ejetar already cover backing out of a
-    /// running game, and a stray click there quitting the whole app outright
-    /// would be a much bigger surprise than on a menu screen). Explicitly
-    /// set on every screen's own entry, not just left over from whatever ran
-    /// before — same pattern `clear_panel`/`set_powered` already follow.
-
-    /// Where the close button drew last frame, in output/canvas coordinates
-    /// — `hit_close_button` scans this, same pattern as `panel_buttons`.
-    /// Drawn on every screen now (plan revision: "mostrar o fechar e
-    /// minimizar em todas as telas"), next to its minimize sibling.
-    close_button: Rect,
-    /// The top-left minimize button's rect drawn last frame —
-    /// `hit_minimize_button` scans this.
-    minimize_button: Rect,
+    /// Fechar, minimizar e maximizar, onde foram desenhados no último quadro.
+    window_buttons: WindowButtons,
+    /// Ver [`Cabinet::set_capture_size`].
+    capture_size: Option<(u32, u32)>,
+    /// O ÚLTIMO campo, sempre: os campos caem na ordem de declaração, e toda
+    /// [`Tex`] acima precisa do renderer vivo para se destruir.
+    canvas: WindowCanvas,
 }
 
-/// One queued chin OSD block (plan fase 4) — the unlock notification with
-/// its expiry.
+/// Um aviso na fila do queixo, com o prazo.
 struct OsdEntry {
     lines: Vec<String>,
-    badge: Option<u64>,
     until: Instant,
-}
-
-/// The persistent RetroAchievements chin badge's state — just the session
-/// mode; the drawing itself is fixed (`draw_chin_ra`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RaStatus {
-    pub hardcore: bool,
-}
-
-/// What the chin draws this frame: a queued notification wins, then the
-/// degraded-mode boot notice, then the persistent RA badge — which is what
-/// makes the badge "cede the spot" to each unlock and come back when the
-/// notification expires.
-enum ChinOsd {
-    Notify {
-        lines: Vec<String>,
-        badge: Option<u64>,
-    },
-    Ra {
-        hardcore: bool,
-    },
-    None,
 }
 
 /// O alvo do anel de foco do controle (ver [`Cabinet::set_pad_focus`]).
@@ -455,8 +389,8 @@ pub enum PadFocus {
 /// Quadros que o anel de foco do controle vale a cada `set_pad_focus` — a
 /// tela dona renova todo quadro; menos que isto = não renovado.
 const PAD_FOCUS_TTL: u8 = 3;
-/// A cor fósforo lavanda do anel de foco.
-const FOSFORO: (u8, u8, u8) = (186, 138, 244);
+/// O azul claro do anel de foco.
+const FOCUS: (u8, u8, u8) = (134, 176, 236);
 
 /// A clickable spot in the side panel: the idle screen's "Inserir cartucho"
 /// button, or one of the in-game console commands. `hit_panel_button` turns a
@@ -490,18 +424,15 @@ pub enum PanelButton {
     /// O botão ANALOG da entrada 1 — o botão do DualShock: liga o modo
     /// analógico E a vibração (o LED vermelho vira verde).
     Analog1,
+    /// As setas do print e da anotação fixados no painel, quando há mais de
+    /// um de cada.
+    PanelPhotoPrev,
+    PanelPhotoNext,
+    PanelTextPrev,
+    PanelTextNext,
     /// Pauses and opens the notebook in one click (plan revision — replaces
     /// the old separate "Pausar" button; "Nota" moved to `PrintScreen`).
     Notebook,
-    /// Opens the achievements list modal (plan:
-    /// `docs/plano-retroachievements.md`, fase 4) — drawn whenever the RA
-    /// account is configured, desativado (row apagada) quando o jogo não
-    /// tem set (plan revision: "mostre o botão mas mostre desativado").
-    Achievements,
-    /// Opens the achievements list on the shelf (plan fase 2/4) — inside
-    /// the tube, like the back-cover zoom. Only drawn while the focused
-    /// game has an identified RA set.
-    ShelfAchievements,
     /// Grabs the current frame and opens a modal to pick which of the 15
     /// note slots to save it into, with a name (plan revision — replaces
     /// the old direct-capture "Nota" button and its slot cycler).
@@ -519,6 +450,14 @@ pub enum PanelButton {
     /// `u8` (plan revision): a database-heavy game's Cheats list can run
     /// well past 255 rows.
     ModalSlot(u16),
+    /// A tela dos memory cards: criar um vazio, usar/ejetar o escolhido,
+    /// renomear, e apagar em dois passos.
+    CardNew,
+    CardUse,
+    CardRename,
+    CardDelete,
+    CardDeleteConfirm,
+    CardDeleteCancel,
     /// Confirm the modal's text step (naming a print).
     ModalConfirm,
     /// Back out of whichever modal is open, discarding any choice so far.
@@ -617,10 +556,8 @@ pub enum ShelfButton {
     /// marcador de favorito nos jogos") — drawn by `draw_shelf_panel` when
     /// `ShelfPanelInfo::favorite` is `Some`.
     ToggleFavorite,
-    /// Open the achievements list view (plan: `docs/plano-retroachievements
-    /// .md`, fase 2/4) — drawn by `draw_shelf_panel` when
-    /// `ShelfPanelInfo::achievements` is set.
-    ShelfAchievements,
+    /// "Criar .poly": junta disco, arte, manual e infos num arquivo só.
+    CreatePoly,
     /// "Atualizar" (plan revision: "adicionar opção de atualizar a estante
     /// para buscar jogos novos sem precisar abrir e fechar o app") —
     /// re-scan `roms/` and rebuild the shelf.
@@ -636,6 +573,14 @@ pub enum ShelfButton {
 pub enum SettingsButton {
     Section(usize),
     Back,
+}
+
+/// Os três botões da janela, no canto da moldura.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowButton {
+    Close,
+    Minimize,
+    Maximize,
 }
 
 /// Qual seta de update do nameplate foi clicada (plan revision: "ao
@@ -702,37 +647,72 @@ struct PauseNote {
     draft_heading: String,
 }
 
-/// One clickable row in a `ModalInfo`'s slot grid — `enabled` false dims it
-/// the same way `draw_button` dims anything that wouldn't do anything right
-/// now (e.g. "Carregar" on an empty slot, or a pinned print slot).
+/// Uma linha clicável do diálogo; `enabled: false` aparece apagada e não
+/// recebe clique (carregar de um slot vazio, print fixado).
 struct ModalRow {
     label: String,
     enabled: bool,
-    /// Ícone 16×16 RGBA do save (memory cards) — `None` nos modais de
-    /// texto puro. A textura nasce em `set_modal_with_icons` e morre com o
-    /// `ModalInfo` inteiro no `clear_modal`.
-    icon: Option<Texture>,
 }
 
-/// A modal dialog (plan revision) — save/load-state, "which slot for this
-/// print", and the Cheats checklist: a title, a grid of rows, and a Cancel
-/// button; lighter than the two-page pause book, since picking (or, for
-/// Cheats, toggling) a row is the whole job here. Once a print's slot is
-/// picked, `draft` replaces the row grid with a text field (name it) plus
-/// Confirm/Cancel — same idea as the pause book's own draft mode
-/// (`PauseNote::draft`), just a lighter home for it.
+/// Um save do memory card na tela dos cards.
+#[derive(Debug, Clone, Default)]
+pub struct CardSaveRow {
+    pub title: String,
+    /// O código do jogo e os blocos ("SLUS-00402, blocos 1 a 3").
+    pub detail: String,
+    /// O ícone 16×16 em RGBA gravado no save.
+    pub icon: Option<Vec<u8>>,
+}
+
+/// Um memory card da biblioteca.
+#[derive(Debug, Clone, Default)]
+pub struct CardEntry {
+    pub name: String,
+    /// `false` = o arquivo não é um card (dá para apagar, não para usar).
+    pub valid: bool,
+    /// Os blocos ocupados, de 1 a 15.
+    pub used: Vec<u8>,
+    pub saves: Vec<CardSaveRow>,
+}
+
+impl CardEntry {
+    fn note(&self) -> String {
+        if self.valid {
+            tr!(
+                format!("{} of 15 blocks", self.used.len()),
+                format!("{} de 15 blocos", self.used.len())
+            )
+        } else {
+            tr!("invalid file", "arquivo inválido").to_string()
+        }
+    }
+}
+
+/// A tela dos memory cards (ver [`Cabinet::set_cards`]).
+#[derive(Debug, Clone, Default)]
+pub struct CardsView {
+    pub cards: Vec<CardEntry>,
+    /// O card em destaque na lista.
+    pub selected: usize,
+    /// O card encaixado no console, se está na lista.
+    pub seated: Option<usize>,
+    /// Pedindo a confirmação de apagar o card em destaque.
+    pub confirm_delete: bool,
+}
+
+/// O diálogo aberto dentro da TV: a escolha de slot (`rows`), a tela dos
+/// memory cards (`cards`) ou o campo de nome (`draft`, que toma o lugar dos
+/// outros dois enquanto existe).
+#[derive(Default)]
 struct ModalInfo {
     title: String,
     rows: Vec<ModalRow>,
-    /// Index of the first visible row-of-columns (plan revision — a
-    /// database-heavy Cheats list can run to thousands of rows, so
-    /// `draw_modal` only ever renders a page of them at a time). Preserved
-    /// across a `set_modal` call that keeps the dialog open (Cheats
-    /// refreshing its own checkmarks after a toggle) so a click deep in a
-    /// long list doesn't jump the view back to the top; reset to 0 only on
-    /// a fresh open (see `Cabinet::set_modal`) or a new search filter (see
-    /// `Cabinet::set_modal_search`).
+    /// A primeira linha visível de uma lista maior que o cartão; mantida
+    /// quando `set_modal` troca as linhas do diálogo já aberto.
     scroll: usize,
+    /// A linha em destaque pelo controle (`None` até ele mexer).
+    cursor: Option<usize>,
+    cards: Option<CardsView>,
     draft: Option<String>,
     draft_limit: usize,
     draft_heading: String,
@@ -754,8 +734,7 @@ struct PanelInfo {
     has_cartridge: bool,
     title: String,
     /// `(kind, label, enabled)` — `enabled: false` draws the row apagada
-    /// (plan revision: "mostre o botão mas mostre desativado", o Conquistas
-    /// de jogo sem set) e o clique nela continua chegando ao caller, que
+    /// (plan revision: "mostre o botão mas mostre desativado") e o clique nela continua chegando ao caller, que
     /// decide o que fazer (o runner mostra o porquê no OSD).
     commands: Vec<(PanelButton, String, bool)>,
     /// Whether the console is on right now — dims/brightens the command
@@ -788,16 +767,19 @@ struct PanelInfo {
     /// desligado = os sticks ficam mudos para o core (e a vibração junto).
     analog1: bool,
     cheats: Vec<(String, bool)>,
-    /// Notebook block (item 5, plan §3.4): absent entirely when this is 0 —
-    /// no "no notes" filler.
-    note_count: usize,
     has_note_thumb: bool,
+    /// O nome dado ao print no caderno; vazio, sem legenda.
+    note_caption: String,
     /// A pinned text-note slot's content (plan revision — independent of
     /// the photo thumbnail above: either, both, or neither can be showing
     /// at once, "mostrar apenas uma nota e/ou uma imagem"), already
     /// snippet-length by the time it gets here (see `runner::
     /// panel_text_snippet`) — the panel itself doesn't truncate anything.
     text_note: Option<String>,
+    /// Qual fixado está à mostra e quantos há, a partir de 1 — com mais de um
+    /// o papel ganha as setas.
+    note_thumb_pos: (usize, usize),
+    text_note_pos: (usize, usize),
     /// Insert/eject progress for the panel's cartridge slot (plan revision)
     /// — `None` is the resting seated state every normal frame draws;
     /// `Some((t, ejecting))` while `runner`'s animation drives it, drawn by
@@ -884,27 +866,13 @@ pub struct ShelfPanelInfo {
     /// `ShelfButton::ToggleFavorite`), `None` no button at all (history /
     /// empty panel).
     pub favorite: Option<bool>,
-    /// The focused game is identified on RetroAchievements (plan fase 2) —
-    /// draws a "Conquistas" button (`ShelfButton::ShelfAchievements`)
-    /// between "Favoritar" and "Configurações". Desativado quando
-    /// `achievements_reason` é `Some` (plan revision: "mostre o botão mas
-    /// mostre desativado") — identificado sem set conta como identificado.
-    pub achievements: bool,
+    /// O botão "Criar .poly": `None` sem botão (o jogo já é um), `Some(true)`
+    /// enquanto um está sendo criado (apagado).
+    pub create_poly: Option<bool>,
     /// A primeira página do manual em PDF (plan revision: o corpo da aba
     /// manual a mostra como as artes, e o clique nela abre o leitor).
     /// `None` = sem manual para o jogo.
     pub manual_first_page: Option<u64>,
-    /// O motivo pelo qual o botão Conquistas aparece **desativado** (plan
-    /// revision: "avisar o usuário com tooltip no botão conquistas,
-    /// mostrar mas deixar desativado") — impresso no rótulo entre
-    /// parênteses ("versão sem suporte" para hash marcado pelo RA, "sem
-    /// conquistas" para set vazio) e o clique nele não faz nada. `None` =
-    /// destravado.
-    pub achievements_reason: Option<String>,
-    /// A medalha de prêmio do jogo (plan fase 4) — textura já registrada
-    /// pelo caller (`set_image`), desenhada à esquerda do número da linha
-    /// "conquistas".
-    pub award_img: Option<u64>,
     /// O bloco HowLongToBeat (as 4 barras de tempo com o ícone "H") no fim
     /// da aba informações — `None` e o jogo não ganha bloco nenhum (o site
     /// não conhece o jogo; tabela embutida, nada de rede).
@@ -912,16 +880,12 @@ pub struct ShelfPanelInfo {
     /// A seção de nota da IGDB (logo + valor) na aba informações — `None`
     /// e o jogo não ganha seção (sem nota na IGDB para ele).
     pub igdb: Option<IgdbSection>,
+    /// O botão sob o foco do controle: ganha um anel em volta.
+    pub focus: Option<ShelfButton>,
 }
 
-/// Medalha + respiro antes do número — compartilhados pela medida da
-/// altura e pelo desenho de `PanelBlock::RaField`.
-const AWARD_MEDAL_W: i32 = 12;
-const AWARD_MEDAL_H: i32 = 15;
-const AWARD_MEDAL_GAP: i32 = 5;
-
 struct SrcTexture {
-    tex: Texture,
+    tex: Tex,
     w: u32,
     h: u32,
     format: PixelFormat,
@@ -929,7 +893,7 @@ struct SrcTexture {
 
 /// A plain RGBA texture kept at a known size.
 struct SizedTex {
-    tex: Texture,
+    tex: Tex,
     w: u32,
     h: u32,
 }
@@ -937,27 +901,244 @@ struct SizedTex {
 struct CrtMesh {
     verts: Vec<Vertex>,
     indices: Vec<i32>,
-    w: u32,
-    h: u32,
+    /// Onde a malha foi montada: a posição conta, os vértices são absolutos.
+    dst: Rect,
 }
 
 /// The chamfered ring from the window edge to the recessed screen.
 struct BezelMesh {
     verts: Vec<Vertex>,
     indices: Vec<i32>,
-    /// Cache key: (window w, window h, screen w, screen h).
-    key: (u32, u32, u32, u32),
+    /// Cache key: (window w, window h, screen).
+    key: (u32, u32, Rect),
+}
+
+/// Uma textura com dono. O binding do SDL com `unsafe_textures` não destrói
+/// nada sozinho — só junto com o renderer —, então toda textura que o
+/// gabinete recria vazava a anterior até o app fechar.
+///
+/// Destruir exige o renderer pai vivo. Todas as `Tex` moram no `Cabinet`
+/// (ou em variáveis locais dos métodos dele), e o `canvas` é o ÚLTIMO campo
+/// do `Cabinet`: os campos caem na ordem de declaração, então toda `Tex`
+/// é destruída antes do renderer.
+pub(super) struct Tex(std::mem::ManuallyDrop<Texture>);
+
+impl Tex {
+    pub(super) fn new(tex: Texture) -> Self {
+        Self(std::mem::ManuallyDrop::new(tex))
+    }
+}
+
+impl std::ops::Deref for Tex {
+    type Target = Texture;
+    fn deref(&self) -> &Texture {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Tex {
+    fn deref_mut(&mut self) -> &mut Texture {
+        &mut self.0
+    }
+}
+
+impl Drop for Tex {
+    fn drop(&mut self) {
+        // SAFETY: a textura não é usada depois daqui (é tirada do
+        // ManuallyDrop uma vez só), e o renderer pai está vivo — ver o
+        // comentário do tipo sobre a ordem dos campos do `Cabinet`.
+        unsafe { std::mem::ManuallyDrop::take(&mut self.0).destroy() };
+    }
 }
 
 struct ImgTex {
-    tex: Texture,
+    tex: Tex,
     w: u32,
     h: u32,
+    /// A caixa do conteúdo opaco dentro da textura, em texels — sem as
+    /// margens transparentes da arte (`content_bbox`).
+    content: (u32, u32, u32, u32),
     /// A arte tem transparência de verdade (algum pixel com alpha abaixo de
     /// 250 — render 3D em ângulo, fundo vazado). Carregada NA textura, não
     /// num registro paralelo: a textura sobrevive entre visitas à estante,
     /// e a flag tem que sobreviver junto.
     vazado: bool,
+    /// As reduções pela metade (½, ¼, ⅛...): desenhar uma arte grande em
+    /// poucos pixels com filtro linear só mistura 2×2 texels e serrilha.
+    /// Cada nível é a média 2×2 do anterior, e o desenho usa o nível mais
+    /// perto do tamanho na tela.
+    mips: Vec<(Tex, u32, u32)>,
+}
+
+impl ImgTex {
+    /// A textura para desenhar `src_w`×`src_h` texels (da original) em
+    /// `dst_w`×`dst_h` pixels: a menor redução que ainda não fica menor que
+    /// o destino. Devolve a textura e a escala do nível (1, ½, ¼...).
+    fn level(&self, src_w: f32, src_h: f32, dst_w: f32, dst_h: f32) -> (&Texture, f32) {
+        let ratio = (src_w / dst_w.max(1.0)).min(src_h / dst_h.max(1.0));
+        let mut pick: (&Texture, f32) = (&self.tex, 1.0);
+        for (tex, w, _) in &self.mips {
+            let k = *w as f32 / self.w as f32;
+            if ratio * k >= 1.0 {
+                pick = (tex, k);
+            } else {
+                break;
+            }
+        }
+        pick
+    }
+
+    /// `canvas.copy` pelo nível certo de redução. `src` em texels da
+    /// original (`None` = a imagem inteira).
+    fn copy_to(&self, canvas: &mut WindowCanvas, src: Option<Rect>, dst: Rect) {
+        let src = src.unwrap_or_else(|| Rect::new(0, 0, self.w, self.h));
+        let dpi = canvas.scale().0.max(1.0);
+        let (tex, k) = self.level(
+            src.width() as f32,
+            src.height() as f32,
+            dst.width() as f32 * dpi,
+            dst.height() as f32 * dpi,
+        );
+        let s = sdl3::render::FRect::new(
+            src.x() as f32 * k,
+            src.y() as f32 * k,
+            src.width() as f32 * k,
+            src.height() as f32 * k,
+        );
+        let _ = canvas.copy(tex, s, sdl3::render::FRect::from(dst));
+    }
+
+    /// Como [`ImgTex::copy_to`] da imagem inteira, com opacidade 0..1.
+    fn copy_faded(&self, canvas: &mut WindowCanvas, dst: Rect, alpha: f32) {
+        if alpha >= 1.0 {
+            return self.copy_to(canvas, None, dst);
+        }
+        let c = FColor::RGBA(1.0, 1.0, 1.0, alpha.max(0.0));
+        self.copy_tinted(canvas, (0, 0, self.w, self.h), dst, c);
+    }
+
+    /// O pedaço `src` da imagem (em texels) multiplicado por uma cor.
+    fn copy_tinted(
+        &self,
+        canvas: &mut WindowCanvas,
+        src: (u32, u32, u32, u32),
+        dst: Rect,
+        color: FColor,
+    ) {
+        let dpi = canvas.scale().0.max(1.0);
+        let (tex, _) = self.level(
+            src.2 as f32,
+            src.3 as f32,
+            dst.width() as f32 * dpi,
+            dst.height() as f32 * dpi,
+        );
+        let (x0, y0) = (dst.x() as f32, dst.y() as f32);
+        let (x1, y1) = (dst.right() as f32, dst.bottom() as f32);
+        let (u0, v0) = (src.0 as f32 / self.w as f32, src.1 as f32 / self.h as f32);
+        let (u1, v1) = (
+            (src.0 + src.2) as f32 / self.w as f32,
+            (src.1 + src.3) as f32 / self.h as f32,
+        );
+        let v = |x: f32, y: f32, u: f32, v: f32| Vertex {
+            position: sdl3::render::FPoint::new(x, y),
+            color,
+            tex_coord: sdl3::render::FPoint::new(u, v),
+        };
+        let quad = [
+            v(x0, y0, u0, v0),
+            v(x1, y0, u1, v0),
+            v(x1, y1, u1, v1),
+            v(x0, y1, u0, v1),
+        ];
+        let _ = canvas.render_geometry(&quad, Some(tex), &[0, 1, 2, 0, 2, 3][..]);
+    }
+
+    /// Como [`ImgTex::copy_to`], girado `angle` graus em volta do centro.
+    fn copy_ex_to(
+        &self,
+        canvas: &mut WindowCanvas,
+        src: Rect,
+        dst: sdl3::render::FRect,
+        angle: f64,
+    ) {
+        let dpi = canvas.scale().0.max(1.0);
+        let (tex, k) = self.level(
+            src.width() as f32,
+            src.height() as f32,
+            dst.w * dpi,
+            dst.h * dpi,
+        );
+        let s = sdl3::render::FRect::new(
+            src.x() as f32 * k,
+            src.y() as f32 * k,
+            src.width() as f32 * k,
+            src.height() as f32 * k,
+        );
+        let _ = canvas.copy_ex(tex, s, dst, angle, None, false, false);
+    }
+}
+
+/// Quantos pixels da tela por ponto da janela: 2 numa tela Retina (com a
+/// janela em alta densidade), 1 nas outras.
+fn pixel_scale(canvas: &WindowCanvas) -> f32 {
+    let (ww, _) = canvas.window().size();
+    let (pw, _) = canvas.output_size().unwrap_or((ww, 0));
+    (pw as f32 / ww.max(1) as f32).max(1.0)
+}
+
+/// O tamanho do canvas em coordenadas lógicas (pontos da janela): o que o
+/// layout do cabinet usa, seja qual for a densidade da tela.
+fn logical_output(canvas: &WindowCanvas) -> Option<(u32, u32)> {
+    let (pw, ph) = canvas.output_size().ok()?;
+    let k = pixel_scale(canvas);
+    Some((
+        (pw as f32 / k).round() as u32,
+        (ph as f32 / k).round() as u32,
+    ))
+}
+
+/// As reduções pela metade de `base` (ver [`ImgTex::mips`]), feitas na
+/// GPU: cada nível é o anterior copiado com filtro linear para metade do
+/// tamanho, o que dá exatamente a média de 2×2 texels.
+fn build_mips(canvas: &mut WindowCanvas, base: &mut Tex, w: u32, h: u32) -> Vec<(Tex, u32, u32)> {
+    let mut out: Vec<(Tex, u32, u32)> = Vec::new();
+    let (mut cw, mut ch) = (w, h);
+    // a cópia sem mistura: os texels semitransparentes passam como estão
+    base.set_blend_mode(BlendMode::None);
+    while cw.max(ch) > 96 && cw >= 2 && ch >= 2 {
+        let (nw, nh) = (cw / 2, ch / 2);
+        let Ok(mut target) = canvas
+            .create_texture_target(SdlFormat::RGBA32, nw, nh)
+            .map(Tex::new)
+        else {
+            break;
+        };
+        target.set_scale_mode(SdlScaleMode::Linear);
+        let prev: &mut Tex = match out.last_mut() {
+            Some((t, _, _)) => t,
+            None => &mut *base,
+        };
+        prev.set_blend_mode(BlendMode::None);
+        let prev: &Tex = prev;
+        let ok = canvas
+            .with_texture_canvas(&mut target, |c| {
+                c.set_draw_color(Color::RGBA(0, 0, 0, 0));
+                c.clear();
+                let _ = c.copy(prev, None, None);
+            })
+            .is_ok();
+        if !ok {
+            break;
+        }
+        if let Some((t, _, _)) = out.last_mut() {
+            t.set_blend_mode(BlendMode::Blend);
+        }
+        target.set_blend_mode(BlendMode::Blend);
+        out.push((target, nw, nh));
+        (cw, ch) = (nw, nh);
+    }
+    base.set_blend_mode(BlendMode::Blend);
+    out
 }
 
 impl Cabinet {
@@ -977,7 +1158,7 @@ impl Cabinet {
         // fullscreen desde a criação, a janela só aparece quando já está no
         // formato final.
         let mut builder = video.window(title, width, height);
-        builder.position_centered().resizable();
+        builder.position_centered().resizable().high_pixel_density();
         if fullscreen {
             builder.fullscreen().hidden();
         }
@@ -1011,11 +1192,16 @@ impl Cabinet {
             canvas.window_mut().show();
         }
 
-        let font = build_font_atlas(&mut canvas)?;
-        let (w, h) = canvas.output_size().unwrap_or((width, height));
+        let font = Fonts::new(build_font_atlas(&mut canvas)?);
+        // Alta densidade: numa tela Retina o canvas tem o dobro de pixels da
+        // janela, e o gabinete desenha em escala 2 sobre coordenadas
+        // lógicas (ver `out_size_or`) — texto e formas saem na resolução da
+        // tela, não ampliados.
+        let (w, h) = logical_output(&canvas).unwrap_or((width, height));
+        let k = pixel_scale(&canvas);
+        let _ = canvas.set_scale(k, k);
         let canvas_rect = cabinet_canvas_rect(w, h);
         Ok(Self {
-            canvas,
             src: None,
             mesh: None,
             bezel: None,
@@ -1034,10 +1220,11 @@ impl Cabinet {
             session: Duration::ZERO,
             pause: None,
             modal: None,
-            fullscreen: false,
+            fullscreen,
             panel_buttons: Vec::new(),
             pause_buttons: Vec::new(),
             modal_buttons: Vec::new(),
+            modal_curved: false,
             shelf_panel: None,
             shelf_buttons: Vec::new(),
             settings_panel: None,
@@ -1050,6 +1237,8 @@ impl Cabinet {
             hiss: None,
             foley_busy_at: Instant::now(),
             tv_power: None,
+            tube: Tube::new(),
+            osk: None,
             tv_menu: None,
             pad_focus: None,
             picture: Picture::default(),
@@ -1070,7 +1259,6 @@ impl Cabinet {
             nameplate_updates: (false, false),
             update_arrows: (None, None),
             osd_queue: VecDeque::new(),
-            ra_status: None,
             // Só o aviso de renderer por software (degradado) aparece na
             // abertura; a versão e o nome do renderer saíram do queixo.
             chin_notice: sw_notice.then(sw_boot_notice),
@@ -1078,8 +1266,9 @@ impl Cabinet {
             perf_fps: 0,
             perf_cpu: None,
             perf_ram_mb: None,
-            close_button: Rect::new(0, 0, 0, 0),
-            minimize_button: Rect::new(0, 0, 0, 0),
+            window_buttons: WindowButtons::none(),
+            capture_size: None,
+            canvas,
         })
     }
 }
@@ -1088,7 +1277,7 @@ impl Cabinet {
 /// opening). Handed to the `frame_2d` / `capture_2d` closure.
 pub struct Screen<'a> {
     canvas: &'a mut WindowCanvas,
-    font: &'a mut Texture,
+    font: &'a mut Fonts,
     images: &'a HashMap<u64, ImgTex>,
     w: u32,
     h: u32,
@@ -1133,6 +1322,36 @@ impl Screen<'_> {
         let mut indices = Vec::with_capacity(30);
         for k in 1..=10 {
             indices.extend_from_slice(&[0, k, k % 10 + 1]);
+        }
+        let _ = self
+            .canvas
+            .render_geometry(&verts, None::<&Texture>, &indices[..]);
+    }
+
+    /// Uma elipse cheia centrada em (cx, cy) — os botões redondos do
+    /// controle desenhado na tela de controles.
+    pub fn ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, c: (u8, u8, u8, u8)) {
+        const SEG: usize = 40;
+        let color = FColor::RGBA(
+            c.0 as f32 / 255.0,
+            c.1 as f32 / 255.0,
+            c.2 as f32 / 255.0,
+            c.3 as f32 / 255.0,
+        );
+        let vtx = |x: f32, y: f32| Vertex {
+            position: sdl3::render::FPoint::new(x, y),
+            color,
+            tex_coord: sdl3::render::FPoint::new(0.0, 0.0),
+        };
+        let mut verts = Vec::with_capacity(SEG + 1);
+        verts.push(vtx(cx, cy));
+        for k in 0..SEG {
+            let t = k as f32 / SEG as f32 * std::f32::consts::TAU;
+            verts.push(vtx(cx + rx * t.cos(), cy + ry * t.sin()));
+        }
+        let mut indices = Vec::with_capacity(SEG * 3);
+        for k in 1..=SEG as i32 {
+            indices.extend_from_slice(&[0, k, k % SEG as i32 + 1]);
         }
         let _ = self
             .canvas
@@ -1228,6 +1447,80 @@ impl Screen<'_> {
         self.fill(x, y + h as i32 - t, w, thick, c);
         self.fill(x, y, thick, h, c);
         self.fill(x + w as i32 - t, y, thick, h, c);
+    }
+
+    /// Texto Inter com o topo da linha em `top` (`line-height: normal`).
+    pub fn ui(&mut self, x: f32, top: f32, st: ui_font::Ui, s: &str) -> f32 {
+        self.font.text(self.canvas, x, top, st, s)
+    }
+
+    /// Texto Inter centrado na vertical em `mid`.
+    pub fn ui_mid(&mut self, x: f32, mid: f32, st: ui_font::Ui, s: &str) -> f32 {
+        self.font.text_mid(self.canvas, x, mid, st, s)
+    }
+
+    /// Texto Inter com a linha de base em `baseline` (o `y` de um `<text>`
+    /// de SVG).
+    pub fn ui_baseline(&mut self, x: f32, baseline: f32, st: ui_font::Ui, s: &str) -> f32 {
+        self.font.draw_baseline(self.canvas, x, baseline, st, s)
+    }
+
+    /// Uma linha de pixel `py` de `l` a `r`, com as pontas anti-serrilhadas
+    /// — para formas que o desenho monta linha a linha.
+    pub fn hspan(&mut self, py: i32, l: f32, r: f32, c: (u8, u8, u8, u8)) {
+        ui_shapes::row(self.canvas, py, l, r, c, 1.0);
+    }
+
+    /// Traço com pontas redondas (poli-linhas), espessura `w`.
+    pub fn stroke(&mut self, lines: &[Vec<(f32, f32)>], w: f32, c: (u8, u8, u8)) {
+        ui_shapes::stroke(self.canvas, lines, w, c);
+    }
+
+    /// Texto Inter centrado no retângulo.
+    pub fn ui_in(&mut self, r: (i32, i32, u32, u32), st: ui_font::Ui, s: &str) -> f32 {
+        self.font
+            .text_in(self.canvas, Rect::new(r.0, r.1, r.2, r.3), st, s)
+    }
+
+    /// Texto Inter alinhado à direita em `right`, centrado em `mid`.
+    pub fn ui_right(&mut self, right: f32, mid: f32, st: ui_font::Ui, s: &str) -> f32 {
+        self.font.text_right(self.canvas, right, mid, st, s)
+    }
+
+    /// Texto Inter quebrado em `max_w`; devolve o y abaixo da última linha.
+    pub fn ui_wrapped(
+        &mut self,
+        x: f32,
+        top: f32,
+        max_w: f32,
+        line_h: f32,
+        st: ui_font::Ui,
+        s: &str,
+    ) -> f32 {
+        self.font.wrapped(self.canvas, x, top, max_w, line_h, st, s)
+    }
+
+    /// Retângulo de cantos arredondados (anti-serrilhado por linha).
+    pub fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: (u8, u8, u8, u8)) {
+        ui_shapes::round_rect(self.canvas, x, y, w, h, r, c);
+    }
+
+    /// Círculo cheio.
+    pub fn disc(&mut self, cx: f32, cy: f32, r: f32, c: (u8, u8, u8, u8)) {
+        ui_shapes::round_rect(self.canvas, cx - r, cy - r, r * 2.0, r * 2.0, r, c);
+    }
+
+    /// Faixa com degradê vertical de `top` a `bottom`.
+    pub fn vgradient(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        top: (u8, u8, u8),
+        bottom: (u8, u8, u8),
+    ) {
+        ui_shapes::vgradient(self.canvas, x, y, w, h, top, bottom);
     }
 
     /// Draw `s` at `(x, y)`, `scale`x the glyph cell. Returns the advance width.
@@ -1328,11 +1621,102 @@ impl Screen<'_> {
         let dh = (ih * scale).round() as i32;
         let dx = x + (bw as i32 - dw) / 2;
         let dy = y + (bh as i32 - dh) / 2;
-        let _ = self.canvas.copy(
-            &img.tex,
-            None::<sdl3::render::FRect>,
+        img.copy_to(
+            self.canvas,
+            None,
             Rect::new(dx, dy, dw.max(1) as u32, dh.max(1) as u32),
         );
+    }
+
+    /// A arte preenchendo 100% do rect (`object-fit: cover`): escala pelo
+    /// maior fator e recorta o excesso, centrado na horizontal e com a
+    /// base no fundo do rect — a capa da estante sempre cheia no tile.
+    pub fn image_fill(&mut self, id: u64, x: i32, y: i32, bw: u32, bh: u32) {
+        let Some(img) = self.images.get(&id) else {
+            return;
+        };
+        let (iw, ih) = (img.w as f32, img.h as f32);
+        let scale = (bw as f32 / iw).max(bh as f32 / ih);
+        let dw = (iw * scale).round() as i32;
+        let dh = (ih * scale).round() as i32;
+        let dx = x + ((bw as i32 - dw) / 2);
+        let dy = y + (bh as i32 - dh); // base ancorada no fundo
+        self.canvas.set_clip_rect(Some(Rect::new(x, y, bw, bh)));
+        img.copy_to(
+            self.canvas,
+            None,
+            Rect::new(dx, dy, dw.max(1) as u32, dh.max(1) as u32),
+        );
+        self.canvas.set_clip_rect(None);
+    }
+
+    /// A página do leitor em MODO ZOOM: a página cabe na LARGURA do rect
+    /// (muito maior que o fit da área) e rola na VERTICAL com `pan`
+    /// (0.0 = topo, 1.0 = fim) — leitura de revista de verdade, roda da
+    /// roda do mouse para cima e para baixo.
+    pub fn image_scroll_v(&mut self, id: u64, rect: (i32, i32, u32, u32), pan: f32) {
+        let Some(img) = self.images.get(&id) else {
+            return;
+        };
+        let (rw, rh) = (rect.2 as f32, rect.3 as f32);
+        let aspect = img.w as f32 / img.h.max(1) as f32;
+        let dw = rw;
+        let dh = rw / aspect.max(0.0001);
+        let max_off = (dh - rh).max(0.0);
+        let dx = rect.0 as f32;
+        let dy = rect.1 as f32 - max_off * pan.clamp(0.0, 1.0);
+        self.canvas
+            .set_clip_rect(Some(Rect::new(rect.0, rect.1, rect.2, rect.3)));
+        img.copy_to(
+            self.canvas,
+            None,
+            Rect::new(
+                dx.round() as i32,
+                dy.round() as i32,
+                dw.max(1.0) as u32,
+                dh.max(1.0) as u32,
+            ),
+        );
+        self.canvas.set_clip_rect(None);
+    }
+
+    /// O tamanho do conteúdo da imagem `id` (sem as margens transparentes
+    /// da arte vazada) — a estante calcula o retângulo da capa antes de
+    /// desenhá-la, para o halo de seleção abraçar a capa.
+    pub fn image_content_size(&self, id: u64) -> Option<(u32, u32)> {
+        self.images
+            .get(&id)
+            .map(|i| (i.content.2.max(1), i.content.3.max(1)))
+    }
+
+    /// Como [`Screen::image_fit_bottom`], mas recortando as margens
+    /// transparentes da arte (o `content` da textura): a caixa 3D vazada
+    /// ocupa a mesma altura que uma capa chapada, em vez de encolher pelo
+    /// canvas vazio em volta. Devolve o retângulo efetivamente desenhado
+    /// (`None` se a imagem não existe) — a estante veste a capa por ele.
+    pub fn image_fit_content_bottom(
+        &mut self,
+        id: u64,
+        x: i32,
+        y: i32,
+        bw: u32,
+        bh: u32,
+    ) -> Option<Rect> {
+        let img = self.images.get(&id)?;
+        let (cx, cy, cw, ch) = img.content;
+        let (iw, ih) = (cw.max(1) as f32, ch.max(1) as f32);
+        let scale = (bw as f32 / iw).min(bh as f32 / ih);
+        let dw = ((iw * scale).round() as i32).max(1);
+        let dh = ((ih * scale).round() as i32).max(1);
+        let dst = Rect::new(
+            x + (bw as i32 - dw) / 2,
+            y + bh as i32 - dh,
+            dw as u32,
+            dh as u32,
+        );
+        let src = Rect::new(cx as i32, cy as i32, cw.max(1), ch.max(1));
+        img.copy_to(self.canvas, Some(src), dst);
+        Some(dst)
     }
 
     /// Como [`Screen::image_fit`], com a arte ancorada na BASE do rect —
@@ -1348,142 +1732,44 @@ impl Screen<'_> {
         let dh = (ih * scale).round() as i32;
         let dx = x + (bw as i32 - dw) / 2;
         let dy = y + bh as i32 - dh;
-        let _ = self.canvas.copy(
-            &img.tex,
-            None::<sdl3::render::FRect>,
+        img.copy_to(
+            self.canvas,
+            None,
             Rect::new(dx, dy, dw.max(1) as u32, dh.max(1) as u32),
         );
     }
 }
 
-/// Image id the RA mock example registers its badge under.
-pub const DEMO_BADGE_IMG: u64 = u64::MAX;
-
-/// Image id for the RetroAchievements logo the app registers (the favicon,
-/// embedded in the app crate) — the persistent chin badge draws it instead
-/// of the pixel gamepad when it's there.
-pub const RA_LOGO_IMG: u64 = u64::MAX - 7;
-
 impl Cabinet {
-    /// Drop expired fronts, then draw the front block — or, with the queue
-    /// empty, the degraded-mode notice / the persistent RetroAchievements
-    /// badge (when armed).
-    fn draw_osd_front(&mut self) {
+    /// As linhas do queixo neste quadro: o aviso da frente da fila (os
+    /// vencidos saem) ou, sem nenhum, o da abertura degradada enquanto vive.
+    fn chin_lines(&mut self) -> Vec<(String, (u8, u8, u8))> {
         let now = Instant::now();
         while self.osd_queue.front().is_some_and(|e| e.until <= now) {
             self.osd_queue.pop_front();
         }
-        let (_, out_h) = self.canvas.output_size().unwrap_or((1280, 720));
-        let Some(entry) = self.osd_queue.front() else {
-            self.draw_chin_persistent_inner(out_h);
-            return;
-        };
-        draw_chin_osd(
-            &mut self.canvas,
-            &mut self.font,
-            &self.images,
-            self.screen,
-            out_h,
-            &self.nameplate,
-            &entry.lines,
-            entry.badge,
-        );
-    }
-
-    /// `draw_osd_front`'s decision, for the offscreen capture path (whose
-    /// closure can't take `&mut self`) — expire and decide instead.
-    fn osd_for_capture(&self) -> ChinOsd {
-        let now = Instant::now();
-        if let Some(e) = self.osd_queue.front().filter(|e| e.until > now) {
-            return ChinOsd::Notify {
-                lines: e.lines.clone(),
-                badge: e.badge,
-            };
+        if let Some(e) = self.osd_queue.front() {
+            let color = |i: usize| if i == 0 { OSD_GREEN } else { LIGHT_GREY_ROW };
+            return e
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (l.clone(), color(i)))
+                .collect();
         }
-        if self.chin_notice_live() {
-            let notice = self.chin_notice.as_ref().expect("live implies some");
-            return ChinOsd::Notify {
-                lines: notice.lines.iter().map(|(l, _)| l.clone()).collect(),
-                badge: None,
-            };
+        match &self.chin_notice {
+            Some(n) if now < n.until => n.lines.clone(),
+            _ => Vec::new(),
         }
-        match self.ra_status {
-            Some(s) => ChinOsd::Ra {
-                hardcore: s.hardcore,
-            },
-            None => ChinOsd::None,
-        }
-    }
-
-    /// The chin's persistent block on every screen that isn't the gameplay
-    /// one: the degraded-mode notice in its first seconds after launch, then
-    /// the RA badge (`composite_screen` covers
-    /// início/estante/configurações; the idle's `present_static` and its
-    /// capture call it directly).
-    fn draw_chin_persistent(&mut self) {
-        self.reap_idle_audio();
-        let (_, out_h) = self.canvas.output_size().unwrap_or((1280, 720));
-        self.draw_chin_persistent_inner(out_h);
-    }
-
-    /// `draw_chin_persistent`'s body, shared with `draw_osd_front` (whose
-    /// `out_h` is already in hand): the boot notice while it lives, the RA
-    /// badge after.
-    fn draw_chin_persistent_inner(&mut self, out_h: u32) {
-        if self.chin_notice_live() {
-            let notice = self.chin_notice.as_ref().expect("live implies some");
-            draw_chin_notice(
-                &mut self.canvas,
-                &mut self.font,
-                self.screen,
-                out_h,
-                &self.nameplate,
-                notice,
-            );
-            return;
-        }
-        let Some(status) = self.ra_status else {
-            return;
-        };
-        draw_chin_ra(
-            &mut self.canvas,
-            &mut self.font,
-            &self.images,
-            self.screen,
-            out_h,
-            &self.nameplate,
-            status.hardcore,
-        );
-    }
-
-    /// O aviso de abertura ainda vive?
-    fn chin_notice_live(&self) -> bool {
-        self.chin_notice
-            .as_ref()
-            .is_some_and(|n| Instant::now() < n.until)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        fit_aspect_in, ra_badge_rows, screen_area, sw_notice_rows, wrapped_height, GLYPH_H,
-        OSD_GREEN,
+        fit_aspect_in, screen_area, sw_notice_rows, tube_area, wrapped_height, GLYPH_H, OSD_GREEN,
     };
     use sdl3::rect::Rect;
-
-    #[test]
-    fn ra_badge_rows_pin_the_ativado_contract() {
-        let hardcore = ra_badge_rows(true);
-        let softcore = ra_badge_rows(false);
-        // A primeira linha é sempre o "ativado" verde do OSD; o modo muda
-        // de texto e de cor (âmbar no hardcore, cinza claro no softcore).
-        assert_eq!(hardcore[0], ("RA ATIVADO", OSD_GREEN));
-        assert_eq!(softcore[0], ("RA ATIVADO", OSD_GREEN));
-        assert_eq!(hardcore[1].0, "HARDCORE");
-        assert_eq!(softcore[1].0, "SOFTCORE");
-        assert_ne!(hardcore[1].1, softcore[1].1);
-    }
 
     #[test]
     fn sw_notice_rows_pin_the_degraded_contract() {
@@ -1525,12 +1811,27 @@ mod tests {
     #[test]
     fn screen_area_insets_with_a_wider_chin() {
         let s = screen_area(1000, 1000);
-        assert_eq!(s.x(), 70); // 7% side
-        assert_eq!(s.y(), 70); // 7% top
-        assert_eq!(s.width(), 860); // 1000 - 2*70
-        assert_eq!(s.height(), 820); // 1000 - 70 top - 110 chin
-                                     // Never collapses to nothing on a tiny window.
+        assert_eq!((s.x(), s.y()), (12, 50));
+        assert_eq!((s.width(), s.height()), (976, 865));
+        // Never collapses to nothing on a tiny window.
         assert!(screen_area(4, 4).width() >= 16);
+    }
+
+    #[test]
+    fn the_glass_takes_almost_the_whole_tv() {
+        // 1280×800 com painel de 360 e 1920×1080 com painel de 500.
+        let s = tube_area(920, 800);
+        assert_eq!((s.x(), s.width()), (11, 898));
+        assert!((56..=60).contains(&s.y()) && (670..=676).contains(&s.height()));
+        let s = tube_area(1420, 1080);
+        assert!((1240..=1250).contains(&s.width()) && (930..=938).contains(&s.height()));
+        assert!((52..=56).contains(&s.y()));
+        // Sempre 4:3 e sempre dentro da janela.
+        for (w, h) in [(920, 720), (700, 900), (320, 200), (2000, 700)] {
+            let s = tube_area(w, h);
+            assert!(s.left() >= 0 && s.right() <= w as i32 && s.bottom() <= h as i32);
+            assert!((s.width() as f32 / s.height() as f32 - 4.0 / 3.0).abs() < 0.03);
+        }
     }
 
     #[test]

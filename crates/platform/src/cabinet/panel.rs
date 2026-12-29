@@ -1,241 +1,353 @@
-//! Gabinete: panel (extraído de `cabinet.rs`, sem mudança de comportamento).
+//! O painel lateral: jogo, tela inicial, configurações e estante. Chapado,
+//! ao lado da TV. Medidas do desenho (360×800), ampliadas em telas altas.
 
+use super::console::{draw_console, ConsoleLook, CONSOLE_H, CONSOLE_W};
+use super::kit::*;
+use super::ui_font::Ui;
 use super::*;
+use crate::tr;
 
-/// Draw the side panel: background, logo (or title) at top, session timer at
-/// the bottom. Plain widgets, not warped by the tube (plan §2, §3.2). `None`
-/// (no game loaded — the idle/root screen) draws just the "Inserir cartucho"
-/// button in the logo's spot. Returns the clickable buttons drawn this frame,
-/// in `rect`'s (output/canvas) coordinate space — the caller stores them for
-/// `Cabinet::hit_panel_button`.
-#[allow(clippy::too_many_arguments)]
+/// Where the side panel sits: a column on the right, `PANEL_FRAC` of the
+/// window, clamped so it neither collapses nor swallows a small window.
+/// Acima de 800 px de altura (tela cheia) ela cresce, e o console com ela,
+/// mas só com a sobra lateral da TV: a imagem 4:3 do jogo não encolhe.
+pub(super) fn panel_rect(out_w: u32, out_h: u32) -> Rect {
+    let base = ((out_w as f32) * PANEL_FRAC).clamp(PANEL_MIN as f32, PANEL_MAX as f32);
+    let h = out_h as f32;
+    // 360 em 800 px de altura, 500 em 1080: a sobra vai para o painel, não
+    // para as laterais das caixas de som
+    let grown = (PANEL_MAX as f32 + (h - 800.0) * 140.0 / 280.0).min(PANEL_GROWN_MAX as f32);
+    let tube_h = h * (1.0 - BEZEL_TOP - BEZEL_CHIN);
+    let tv_w = tube_h * 4.0 / 3.0 / (1.0 - 2.0 * BEZEL_SIDE);
+    let w = grown.min(out_w as f32 - tv_w).max(base).round() as u32;
+    let w = w.min(out_w.saturating_sub(64));
+    Rect::new((out_w - w) as i32, 0, w, out_h)
+}
+
+/// A escala do conteúdo do painel: 1 em 800 px de altura, 1,2 em 1080, sem
+/// nunca ficar mais estreito que o desenho.
+fn panel_scale(rect: Rect) -> f32 {
+    let by_h = 1.0 + (rect.height() as f32 / 800.0 - 1.0) * 0.571;
+    by_h.min(rect.width() as f32 / PANEL_MAX as f32).max(0.4)
+}
+
+/// O fundo do painel e o lápis já na escala; devolve também a largura e a
+/// altura do painel nas medidas do desenho.
+fn open_panel<'a>(
+    canvas: &'a mut WindowCanvas,
+    font: &'a mut Fonts,
+    images: &'a HashMap<u64, ImgTex>,
+    rect: Rect,
+) -> (Pen<'a>, f32, f32) {
+    canvas.set_blend_mode(BlendMode::Blend);
+    let (x, y, w, h) = (rect.x(), rect.y(), rect.width(), rect.height());
+    ui_shapes::vgradient(canvas, x, y, w, h, hex(0x1a1816), hex(0x121110));
+    for (dx, c) in [(0, hex(0x2e2b27)), (1, hex(0x0a0909))] {
+        canvas.set_draw_color(Color::RGB(c.0, c.1, c.2));
+        let _ = canvas.fill_rect(Rect::new(x + dx, y, 1, h));
+    }
+    let k = panel_scale(rect);
+    let p = Pen::new(canvas, font, images, (x as f32, y as f32), k);
+    (p, w as f32 / k, h as f32 / k)
+}
+
+const PAD: f32 = 20.0;
+const GAP: f32 = 14.0;
+/// A altura do visor da sessão, no pé do painel.
+const SESSION_H: f32 = 44.0;
+
+/// O cartão de comandos do painel largo: a altura de uma linha, a da legenda
+/// com a folga, o que sobra no mínimo para as notas fixadas, e a largura útil
+/// do painel (em pixels) a partir da qual ele entra.
+const COMMAND_ROW: f32 = 38.0;
+const CAPTION_H: f32 = 22.0;
+const PINS_MIN: f32 = 200.0;
+const WIDE_MIN_PX: u32 = 420;
+
+/// O nome por extenso de um comando, que só cabe no cartão largo.
+fn long_label(short: &str) -> &str {
+    match short {
+        "Notas" => "Anotações",
+        "Shot" => "Screenshot",
+        other => other,
+    }
+}
+
+/// O ícone em traço de um comando, num quadro de 24×24 centrado em (cx, cy).
+fn command_icon(p: &mut Pen, kind: PanelButton, cx: f32, cy: f32, size: f32, c: Rgb) {
+    let k = size / 24.0;
+    let at = |(x, y): (f32, f32)| (cx + (x - 12.0) * k, cy + (y - 12.0) * k);
+    let line = |pts: &[(f32, f32)]| pts.iter().map(|&q| at(q)).collect::<Vec<_>>();
+    let arc = |ax: f32, ay: f32, r: f32, a0: f32, a1: f32| {
+        ui_shapes::arc(ax, ay, r, a0, a1)
+            .into_iter()
+            .map(at)
+            .collect::<Vec<_>>()
+    };
+    let book = || {
+        let mut body = arc(6.0, 5.0, 2.0, 180.0, 270.0);
+        body.extend(line(&[(19.0, 3.0), (19.0, 19.0), (6.0, 19.0)]));
+        body.extend(arc(6.0, 21.0, 2.0, 270.0, 180.0));
+        body.push(at((4.0, 5.0)));
+        vec![body, line(&[(9.0, 7.0), (15.0, 7.0)])]
+    };
+    let lines: Vec<Vec<(f32, f32)>> = match kind {
+        PanelButton::Notebook | PanelButton::ConsoleManual => book(),
+        PanelButton::PrintScreen => vec![
+            line(&[
+                (4.0, 8.0),
+                (7.0, 8.0),
+                (9.0, 5.0),
+                (15.0, 5.0),
+                (17.0, 8.0),
+                (20.0, 8.0),
+                (20.0, 19.0),
+                (4.0, 19.0),
+                (4.0, 8.0),
+            ]),
+            arc(12.0, 13.0, 3.5, 0.0, 360.0),
+        ],
+        PanelButton::SaveState => vec![
+            line(&[(12.0, 4.0), (12.0, 15.0)]),
+            line(&[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)]),
+            line(&[(5.0, 19.0), (19.0, 19.0)]),
+        ],
+        PanelButton::LoadState => vec![
+            line(&[(12.0, 15.0), (12.0, 4.0)]),
+            line(&[(7.0, 9.0), (12.0, 4.0), (17.0, 9.0)]),
+            line(&[(5.0, 19.0), (19.0, 19.0)]),
+        ],
+        PanelButton::Settings => vec![
+            arc(12.0, 12.0, 3.0, 0.0, 360.0),
+            line(&[(12.0, 3.0), (12.0, 6.0)]),
+            line(&[(12.0, 18.0), (12.0, 21.0)]),
+            line(&[(3.0, 12.0), (6.0, 12.0)]),
+            line(&[(18.0, 12.0), (21.0, 12.0)]),
+            line(&[(5.6, 5.6), (7.7, 7.7)]),
+            line(&[(16.3, 16.3), (18.4, 18.4)]),
+            line(&[(5.6, 18.4), (7.7, 16.3)]),
+            line(&[(16.3, 7.7), (18.4, 5.6)]),
+        ],
+        _ => vec![arc(12.0, 12.0, 6.0, 0.0, 360.0)],
+    };
+    p.stroke(&lines, 1.8 * k, c);
+}
+
+/// O que o painel precisa saber além do jogo carregado.
+pub(super) struct PanelView<'a> {
+    pub spin: f32,
+    pub session: Duration,
+    pub core_prompt: Option<&'a str>,
+    pub dev_mode: bool,
+    pub core_status: Option<&'a str>,
+    pub nameplate: &'a str,
+    /// Há versão nova do app / do núcleo (a seta verde ao lado da versão).
+    pub updates: (bool, bool),
+}
+
+/// As setas verdes de update desenhadas (app, núcleo).
+pub(super) type UpdateArrowRects = (Option<Rect>, Option<Rect>);
+
+/// Desenha o painel do jogo, ou o da tela inicial sem jogo carregado.
+/// Devolve os botões clicáveis e as setas de update.
 pub(super) fn draw_panel(
     canvas: &mut WindowCanvas,
-    font: &mut Texture,
+    font: &mut Fonts,
     images: &HashMap<u64, ImgTex>,
     panel: Option<&PanelInfo>,
-    spin: f32,
     rect: Rect,
-    session: Duration,
-    idle_core_prompt: Option<&str>,
-    dev_mode: bool,
-    core_status: Option<&str>,
-) -> Vec<(PanelButton, Rect)> {
+    view: &PanelView,
+) -> (Vec<(PanelButton, Rect)>, UpdateArrowRects) {
     if rect.width() == 0 {
-        return Vec::new();
+        return (Vec::new(), (None, None));
     }
-    canvas.set_draw_color(Color::RGB(PANEL_BG.0, PANEL_BG.1, PANEL_BG.2));
-    let _ = canvas.fill_rect(rect);
+    let (mut p, w, h) = open_panel(canvas, font, images, rect);
+    match panel {
+        Some(panel) => (draw_game(&mut p, panel, w, h, view), (None, None)),
+        None => draw_home(&mut p, w, h, view),
+    }
+}
 
-    let pad = 20i32;
-    let inner_w = rect.width().saturating_sub(pad as u32 * 2);
-    let x = rect.x() + pad;
-    let y = rect.y() + pad;
+/// Um logo dentro da altura dada; sem arte, o título. Devolve o y seguinte.
+fn logo_or_title(p: &mut Pen, id: Option<u64>, title: &str, b: Box4) -> f32 {
+    if let Some(drawn) = id.and_then(|id| p.image(id, b)) {
+        // Uma arte larga e baixa não deixa um vão embaixo.
+        return b.1 + drawn.3 + (b.3 - drawn.3) / 2.0;
+    }
+    let st = Ui::new(22.0, INK).bold();
+    let mut y = b.1;
+    for line in p.wrap(st, title, b.2).iter().take(3) {
+        p.text(b.0, y, st, line);
+        y += 27.0;
+    }
+    y
+}
 
-    let Some(panel) = panel else {
-        // Idle/root screen == the "cartridge ejected" screen (plan revision:
-        // one screen, not two — startup, backing out of the shelf, and
-        // ejecting a game all land here). Same slots a loaded game uses
-        // (logo, then the cartridge block) with idle-appropriate stand-ins:
-        // the console's own brand logo where a game's logo would sit, and
-        // the cartridge block drawn as the same console slot — with an
-        // "Inserir cartucho" button standing where a seated cartridge would
-        // (plan revision: "na tela inicial... mostrar como se fosse a tela
-        // do jogo, porem no lugar do cartucho inserido, mostrar botão
-        // inserir cartucho"). No command legend — there's nothing loaded to
-        // command — and Configuracoes moves to the footer, the same spot
-        // the session clock uses during play.
-        let mut cy = if images.contains_key(&PANEL_CONSOLE_LOGO_IMG) {
-            draw_image_absolute(canvas, images, PANEL_CONSOLE_LOGO_IMG, x, y, inner_w, 110);
-            y + 110
-        } else {
-            draw_text_wrapped_absolute(
-                canvas,
-                font,
-                x,
-                y,
-                inner_w,
-                TextStyle::new(2.0, PANEL_TEXT),
-                BRAND,
-            )
-        };
-        cy += 4;
-        // O botão da estante flutuante no topo (estilo SNES, um pouco
-        // maior) — e nada de console: a face do PSX vive só na tela de
-        // jogo (plan revision: "remover o console da tela inicial"). O
-        // resto da coluna fica limpo até o rodapé.
-        let btn_w = (inner_w as f32 * 0.75).round() as u32;
-        let btn_h = GLYPH_H * 2 + 24;
-        let btn = Rect::new(
-            x + (inner_w as i32 - btn_w as i32) / 2,
-            cy + 6,
-            btn_w,
-            btn_h,
-        );
-        let insert_drawn = draw_button(canvas, font, btn, "Estante de games", true);
-        cy = insert_drawn.bottom();
+/// A altura do seletor de fixados e a largura dele inteiro.
+const STEP_H: f32 = 24.0;
+const STEP_W: f32 = STEP_H * 2.0 + 44.0;
 
-        let btn_h = (GLYPH_H + 12) as i32;
-        let settings = Rect::new(x, rect.bottom() - pad - btn_h, inner_w, btn_h as u32);
-        let mut buttons = vec![
-            (PanelButton::Insert, insert_drawn),
-            (
-                PanelButton::Settings,
-                draw_button(canvas, font, settings, "Configurações", true),
+/// O seletor "‹ 2 / 5 ›" no pé do papel, encostado à direita em `right`:
+/// duas teclas redondas cor de tinta em volta do contador. Devolve os dois
+/// cliques, um pouco maiores que as teclas.
+fn pin_stepper(
+    p: &mut Pen,
+    right: f32,
+    y: f32,
+    (pos, count): (usize, usize),
+    paper: Rgb,
+) -> [Rect; 2] {
+    const INK: Rgb = hex(0x2e281e);
+    let x = right - STEP_W;
+    let mid = y + STEP_H / 2.0;
+    p.rra((x, y, STEP_W, STEP_H), STEP_H / 2.0, INK, 30);
+    let st = Ui::new(12.0, hex(0x4a4232)).semi();
+    p.center(x + STEP_W / 2.0, mid, st, &format!("{pos} / {count}"));
+    [(x, -1.0f32), (right - STEP_H, 1.0)].map(|(bx, dir)| {
+        let cx = bx + STEP_H / 2.0;
+        p.disc(cx, mid, STEP_H / 2.0, INK);
+        let (tip, back) = (cx + 2.2 * dir, cx - 2.2 * dir);
+        let arrow = vec![(back, mid - 4.5), (tip, mid), (back, mid + 4.5)];
+        p.stroke(&[arrow], 2.0, paper);
+        p.hit((bx - 4.0, y - 4.0, STEP_H + 8.0, STEP_H + 8.0))
+    })
+}
+
+/// O bloco "Notas fixadas": o print e a anotação fixados, lado a lado, com
+/// setas quando há mais de um de cada.
+fn draw_pins(p: &mut Pen, panel: &PanelInfo, b: Box4, buttons: &mut Vec<(PanelButton, Rect)>) {
+    let (x, y0, w, room) = b;
+    if room < 90.0 {
+        return;
+    }
+    let y = p.caption(x, y0, tr!("Pinned notes", "Notas fixadas")) + 8.0;
+    let room = room - (y - y0);
+    let text = panel.text_note.as_deref().filter(|t| !t.trim().is_empty());
+    let thumb = panel
+        .has_note_thumb
+        .then(|| p.image_size(PANEL_NOTE_IMG))
+        .flatten();
+    if text.is_none() && thumb.is_none() {
+        p.border((x, y, w, 66.0), 10.0, 1.0, TILE_EDGE, hex(0x161412));
+        let cx = x + w / 2.0;
+        let st = Ui::new(13.0, hex(0xb8b1a6));
+        p.center(
+            cx,
+            y + 23.0,
+            st,
+            tr!(
+                "No screenshot or note is pinned",
+                "Não há print nem anotação fixados"
             ),
-        ];
-        // O manual do console: logo acima do "Configurações"; o Dev e o
-        // aviso de core sobem junto.
-        let manual = Rect::new(x, settings.y() - 8 - btn_h, inner_w, btn_h as u32);
-        buttons.push((
-            PanelButton::ConsoleManual,
-            draw_button(canvas, font, manual, "Manual do console", true),
-        ));
-        // O botão do modo dev (plan revision: "habilitar botão em cima da
-        // configuração") — só existe com o devmode ligado, e o devmode só
-        // entra pelo código Konami nesta tela. Entra na pilha entre o
-        // manual do console e o aviso de core, que sobe junto.
-        let mut btn_top = manual.y();
-        if dev_mode {
-            let dev = Rect::new(x, btn_top - 8 - btn_h, inner_w, btn_h as u32);
-            btn_top = dev.y();
-            buttons.push((
-                PanelButton::Dev,
-                draw_button(canvas, font, dev, "Dev", true),
-            ));
-        }
-        // The core prompt (plan revision: "avisar que para jogar é
-        // necessário o download do core" / "coloque o aviso em cima do
-        // botão de download"): warning line directly above the button, both
-        // just above the Configurações footer (ou do Dev, quando ele existe).
-        if let Some(label) = idle_core_prompt {
-            const WARN: &str = "Para jogar é necessário baixar o núcleo PCSX Rearmed.";
-            let btn = Rect::new(x, btn_top - 8 - btn_h, inner_w, btn_h as u32);
-            let warn_h = wrapped_height(inner_w, 1, WARN);
-            let warn_y = btn.y() - 6 - warn_h;
-            if warn_y > cy {
-                draw_text_wrapped_absolute(
-                    canvas,
-                    font,
-                    x,
-                    warn_y,
-                    inner_w,
-                    TextStyle::new(1.0, PANEL_WARN),
-                    WARN,
-                );
-                buttons.push((
-                    PanelButton::CoreDownload,
-                    draw_button(canvas, font, btn, label, true),
-                ));
-            }
-        } else if let Some(status) = core_status {
-            // Andamento do download do núcleo na seta verde (plan revision:
-            // "cliquei no icone verde de update do nucleo mas nao abriu
-            // nada") — linha dim acima do rodapé; sem botão, o clique é na
-            // seta do nameplate.
-            let warn_h = wrapped_height(inner_w, 1, status);
-            let warn_y = btn_top - 6 - warn_h;
-            if warn_y > cy {
-                draw_text_wrapped_absolute(
-                    canvas,
-                    font,
-                    x,
-                    warn_y,
-                    inner_w,
-                    TextStyle::new(1.0, PANEL_WARN),
-                    status,
-                );
-            }
-        }
-        return buttons;
-    };
-
-    // 1. Logo, or the title if there isn't one (plan §3.2, item 1).
-    // Steam Deck (painel < 360 px úteis): a logo reserva menos altura — é o
-    // console que sobe; FHD+ segue em 110.
-    let tight_panel = inner_w < 360;
-    let logo_h: i32 = if tight_panel { 84 } else { 110 };
-    let mut cy = if panel.has_logo {
-        draw_image_absolute(canvas, images, PANEL_LOGO_IMG, x, y, inner_w, logo_h as u32);
-        y + logo_h
-    } else {
-        draw_text_wrapped_absolute(
-            canvas,
-            font,
-            x,
-            y,
-            inner_w,
-            TextStyle::new(2.0, PANEL_TEXT),
-            &panel.title,
-        )
-    };
-
-    // 1b. O console (o bloco é o próprio PSX, `draw_panel_slot`): o disco
-    // entra pela fenda na animação e fica escondido em repouso — arte ou
-    // sem arte, o console está sempre na cena. Os slots de memory card do
-    // corpo viram o hit da biblioteca de cards (plano §3).
-    // O console está sempre na cena (o bloco 1b atribui incondicionalmente);
-    // a linha abaixo silencia o clippy que não vê isso.
-    #[allow(unused_assignments)]
-    let mut console_face_hits: Option<FaceHits> = None;
-    {
-        cy += 4;
-        // 316 px de console nas telas folgadas; nas apertadas o bloco é mais
-        // alto — é onde cabem o slot de controle em duas linhas e o disco
-        // maior (os 44 px extras vêm da logo mais baixa e do vão menor
-        // acima da lista de comandos).
-        let cartridge_h: u32 = if tight_panel { 360 } else { 316 };
-        let (t, ejecting) = panel.cartridge_motion.unwrap_or((1.0, false));
-        let face_hits = draw_panel_slot(
-            canvas,
-            images,
-            Rect::new(x, cy, inner_w, cartridge_h),
-            t,
-            ejecting,
-            panel.powered,
-            panel.reset_pressed,
-            spin,
-            panel.lid_open,
-            panel.card1_label.as_deref(),
-            panel.card_motion,
-            panel.analog1,
         );
-        console_face_hits = Some(face_hits);
-        cy += cartridge_h as i32;
+        let st = Ui::new(12.0, CAPTION);
+        p.center(
+            cx,
+            y + 43.0,
+            st,
+            tr!("Pin them in the notebook", "Fixe pelo caderno de anotações"),
+        );
+        return;
     }
 
-    // Below this y, stop — leave the session clock's own band (item 6)
-    // clear. There are a lot more command rows than there used to be (plan
-    // revision added six), so a long title plus a game with several curated
-    // cheats can genuinely run out of room; a clean cutoff beats spilling
-    // into the clock. No scrolling yet (a real gap, not silently accepted —
-    // see `docs/fase-4.md`'s revision note).
-    let limit = rect.bottom() - pad - (GLYPH_H as i32 + 12);
-
-    // 2. Power / Eject / Reset vivem NA FACE do console (a foto do PS1 FAT:
-    // Power redondo com o LED, Reset pequeno acima dele, Open/Eject do
-    // outro lado no mesmo tamanho). Os hits chegam do bloco 1b.
-    let mut buttons = Vec::new();
-    if let Some(hits) = console_face_hits {
-        buttons.push((PanelButton::Power, hits.power));
-        buttons.push((PanelButton::Eject, hits.eject));
-        buttons.push((PanelButton::Reset, hits.reset));
-        buttons.push((PanelButton::Cards1, hits.cards1));
-        // A label do card encaixado é um segundo hit da biblioteca (o
-        // gesto "Trocar/Ejetar" impresso nela).
-        if let Some(label) = hits.card_btn {
-            buttons.push((PanelButton::Cards1, label));
+    // Os dois ficam lado a lado; um só usa a largura toda.
+    let both = text.is_some() && thumb.is_some();
+    let photo_w = if both { (w - 10.0) * 0.58 } else { w };
+    let mut height = 0.0f32;
+    if let Some((iw, ih)) = thumb {
+        const SHEET: Rgb = hex(0xe4e0d6);
+        let st = Ui::new(12.0, hex(0x2e281e));
+        let name = panel.note_caption.trim();
+        let many = panel.note_thumb_pos.1 > 1;
+        // Num papel largo, o nome e o seletor dividem a linha.
+        let one_row = !both && many && !name.is_empty();
+        let name_h = if name.is_empty() || one_row {
+            0.0
+        } else {
+            5.0 + st.line_h()
+        };
+        let foot = name_h + if many { 6.0 + STEP_H } else { 0.0 };
+        // O print inteiro, sem corte, no maior tamanho que couber.
+        let s = ((photo_w - 16.0) / iw).min((room - 14.0 - foot) / ih);
+        let (dw, dh) = (iw * s, ih * s);
+        let card_w = if both {
+            photo_w
+        } else {
+            (dw + 16.0).max(240.0).min(w)
+        };
+        let px = if both { x } else { x + (w - card_w) / 2.0 };
+        height = 14.0 + dh + foot;
+        p.shadow((px, y, card_w, height), 0.0, 9.0, 5.0, 16);
+        p.rr((px, y, card_w, height), 0.0, SHEET);
+        p.image(PANEL_NOTE_IMG, (px + 8.0, y + 8.0, card_w - 16.0, dh));
+        let below = y + 8.0 + dh;
+        if name_h > 0.0 {
+            let name = p.ellipsize(st, name, card_w - 16.0);
+            p.mid(px + 8.0, below + 5.0 + st.line_h() / 2.0, st, &name);
         }
-        buttons.push((PanelButton::Analog1, hits.analog1));
+        if many {
+            let top = below + name_h + 6.0;
+            if one_row {
+                let name = p.ellipsize(st, name, card_w - 26.0 - STEP_W);
+                p.mid(px + 8.0, top + STEP_H / 2.0, st, &name);
+            }
+            let right = px + card_w - 8.0;
+            let [a, b] = pin_stepper(p, right, top, panel.note_thumb_pos, SHEET);
+            buttons.push((PanelButton::PanelPhotoPrev, a));
+            buttons.push((PanelButton::PanelPhotoNext, b));
+        }
     }
+    if let Some(text) = text {
+        const SHEET: Rgb = hex(0xf0e296);
+        const LINE: f32 = 17.6;
+        let (nx, nw) = if both {
+            (x + photo_w + 10.0, w - photo_w - 10.0)
+        } else {
+            (x, w)
+        };
+        let st = Ui::new(13.0, hex(0x2e281e));
+        let side = if both { 10.0 } else { 14.0 };
+        let many = panel.text_note_pos.1 > 1;
+        let foot = if many { STEP_H + 12.0 } else { 8.0 };
+        let lines = p.wrap(st, text, nw - 2.0 * side);
+        let fit = (((room - 16.0 - foot) / LINE).floor().max(1.0)) as usize;
+        let mut shown: Vec<String> = lines.iter().take(fit).cloned().collect();
+        if lines.len() > fit {
+            if let Some(last) = shown.last_mut() {
+                *last = p.ellipsize(st, &format!("{last}…"), nw - 2.0 * side);
+            }
+        }
+        // Ao lado do print, o papel acompanha a altura dele.
+        let nh = (16.0 + LINE * shown.len() as f32 + foot).max(height);
+        p.shadow((nx, y, nw, nh), 0.0, 9.0, 5.0, 16);
+        p.rr((nx, y, nw, nh), 0.0, SHEET);
+        p.rr((nx, y, nw, 8.0), 0.0, hex(0xdeca76));
+        for (i, line) in shown.iter().enumerate() {
+            p.mid(nx + side, y + 16.0 + LINE * (i as f32 + 0.5), st, line);
+        }
+        if many {
+            let at = (nx + nw - 8.0, y + nh - 6.0 - STEP_H);
+            let [a, b] = pin_stepper(p, at.0, at.1, panel.text_note_pos, SHEET);
+            buttons.push((PanelButton::PanelTextPrev, a));
+            buttons.push((PanelButton::PanelTextNext, b));
+        }
+    }
+}
 
-    // 3. Commands — the console's own buttons, not the emulator's extras
-    // (plan §3.2, item 3), every one of them clickable (plan revision:
-    // mouse/gamepad only, no keyboard legend any more). Everything here
-    // only acts while powered — Power/Eject/Reset are drawn separately
-    // above (item 2) with their own dim rules, so they're filtered out of
-    // this list rather than drawn twice.
-    let other_commands: Vec<&(PanelButton, String, bool)> = panel
+/// A coluna do jogo: logo, comandos, notas fixadas, console e sessão.
+fn draw_game(
+    p: &mut Pen,
+    panel: &PanelInfo,
+    w: f32,
+    h: f32,
+    view: &PanelView,
+) -> Vec<(PanelButton, Rect)> {
+    let (x, iw) = (PAD, w - 2.0 * PAD);
+    let mut buttons = Vec::new();
+    let logo = panel.has_logo.then_some(PANEL_LOGO_IMG);
+    let mut y = logo_or_title(p, logo, &panel.title, (x, PAD, iw, 72.0)) + GAP;
+
+    let commands: Vec<&(PanelButton, String, bool)> = panel
         .commands
         .iter()
         .filter(|(k, _, _)| {
@@ -245,246 +357,362 @@ pub(super) fn draw_panel(
             )
         })
         .collect();
-    if !other_commands.is_empty() && cy < limit {
-        // Respiro entre o pé da face e a lista: o bay do memory card mora
-        // na última faixa do console e a lista colada nele o espremia (plan
-        // revision: "colocar o bloco de comandos mais pra baixo, pra deixar
-        // o memory card mais visível") — o vão é a pista da label do card
-        // (adesivo + "Trocar/Ejetar"), que desce além do pé da face.
-        // Nas apertadas o vão encolhe para o mínimo da label do card (ela
-        // desce 60 px além do pé da face) — a lista de comandos sobe junto
-        // (plan revision: "suba um pouco mais o bloco de comandos").
-        cy += if tight_panel { 26 } else { 80 };
-        draw_text_absolute(
-            canvas,
-            font,
-            x,
-            cy,
-            TextStyle::new(1.0, PANEL_DIM),
-            "comandos",
-            usize::MAX,
-        );
-        cy += GLYPH_H as i32 + 6;
-    }
-    for (kind, label, enabled) in other_commands {
-        // Check the row's projected bottom, not just its top — otherwise
-        // the last row drawn can still poke into the session clock's band.
-        if cy + 4 + (GLYPH_H + 6) as i32 > limit {
-            break;
-        }
-        cy += 4;
-        // Tighter than a lone idle-screen button (plan revision: nine of
-        // these stack now, not three — every extra pixel per row adds up).
-        let btn = Rect::new(x, cy, inner_w, GLYPH_H + 6);
-        // A row can ser desativada por conta própria (o Conquistas de jogo
-        // sem set — plan revision: "mostre o botão mas mostre desativado"):
-        // apagada mesmo com o console ligado. O hit continua valendo — o
-        // caller conta o porquê no OSD.
-        let drawn = draw_button(canvas, font, btn, label, panel.powered && *enabled);
-        cy = drawn.bottom();
-        buttons.push((*kind, drawn));
-    }
-
-    // 4. Cheats — just a count here (plan revision: used to list every
-    // active description, one per line, which could run the panel out of
-    // room on its own for a game with several curated cheats on at once;
-    // the actual list lives in the Cheats modal, reachable from a
-    // `commands` row above, so nothing is lost by not repeating it here).
-    // Absent entirely with none on, not a "0 cheats" filler.
-    let cheats_on_count = panel.cheats.iter().filter(|(_, on)| *on).count();
-    // Room for the header plus one line — the count line never wraps to
-    // more than that (it's always short: "N cheats ativados").
-    let cheats_fit = cy + 16 + (GLYPH_H as i32 + 2) <= limit;
-    if cheats_on_count > 0 && cheats_fit {
-        cy += 16;
-        let label = if cheats_on_count == 1 {
-            "1 cheat ativado".to_string()
-        } else {
-            format!("{cheats_on_count} cheats ativados")
-        };
-        cy = draw_text_wrapped_absolute(
-            canvas,
-            font,
-            x,
-            cy,
-            inner_w,
-            TextStyle::new(1.0, PANEL_TEXT),
-            &label,
-        );
-    }
-
-    // 5. Notes — a pinned print's thumbnail + counter, and/or a pinned
-    // text-note slot's content (plan §3.2, item 5; §3.4; plan revision:
-    // the two are independent — either, both, or neither can be showing at
-    // once, "mostrar apenas uma nota e/ou uma imagem"). Used to show
-    // whatever was captured/viewed most recently regardless of pin, which
-    // was surprising; now it's opt-in on both sides. Absent entirely with
-    // nothing pinned either way, not a "no notes" filler. Same room-check
-    // shape as cheats, above — the thumbnail and the text block each add
-    // their own extra room when present.
-    let text_h = panel
-        .text_note
-        .as_ref()
-        .map_or(0, |t| wrapped_height(inner_w, 1, t) + 6);
-    let notes_h = 16
-        + (GLYPH_H as i32 + 6)
-        + if panel.has_note_thumb { 70 + 6 } else { 0 }
-        + if panel.note_count > 0 {
-            GLYPH_H as i32 + 6
-        } else {
-            0
-        }
-        + text_h;
-    if (panel.note_count > 0 || panel.text_note.is_some()) && cy + notes_h <= limit {
-        cy += 16;
-        draw_text_absolute(
-            canvas,
-            font,
-            x,
-            cy,
-            TextStyle::new(1.0, PANEL_DIM),
-            "notas",
-            usize::MAX,
-        );
-        cy += GLYPH_H as i32 + 6;
-        if panel.has_note_thumb {
-            draw_image_absolute(canvas, images, PANEL_NOTE_IMG, x, cy, inner_w, 70);
-            cy += 70 + 6;
-        }
-        if panel.note_count > 0 {
-            let label = if panel.note_count == 1 {
-                "1 slot fixado".to_string()
+    // No painel largo (Full HD) os comandos vão num cartão de duas colunas;
+    // nas janelas menores, numa fila de blocos. O cartão só entra se deixar
+    // o lugar das notas fixadas.
+    let lines = commands.len().div_ceil(2);
+    let card_h = COMMAND_ROW * lines as f32;
+    let pins_top = y + CAPTION_H + card_h + GAP;
+    let console_top = h - PAD - SESSION_H - GAP - CONSOLE_H * iw / CONSOLE_W;
+    let wide = p.hit((x, y, iw, 1.0)).width() >= WIDE_MIN_PX;
+    if !commands.is_empty() && wide && pins_top + PINS_MIN <= console_top - GAP {
+        p.caption(x, y, tr!("Commands", "Comandos"));
+        y += CAPTION_H;
+        p.border((x, y, iw, card_h), 10.0, 1.0, TILE_EDGE, TILE);
+        let cw = iw / 2.0;
+        for (i, (kind, label, enabled)) in commands.into_iter().enumerate() {
+            let (line, col) = (i / 2, i % 2);
+            let b = (
+                x + col as f32 * cw,
+                y + COMMAND_ROW * line as f32,
+                cw,
+                COMMAND_ROW,
+            );
+            let (icon, ink) = if panel.powered && *enabled {
+                (hex(0xbdb7ae), TEXT)
             } else {
-                format!("{} slots fixados", panel.note_count)
+                (hex(0x5f5a53), OFF)
             };
-            draw_text_absolute(
-                canvas,
-                font,
-                x,
-                cy,
-                TextStyle::new(1.0, PANEL_TEXT),
-                &label,
-                usize::MAX,
-            );
-            cy += GLYPH_H as i32 + 6;
+            let mid = b.1 + b.3 / 2.0;
+            command_icon(p, *kind, b.0 + 21.0, mid, 16.0, icon);
+            let st = Ui::new(12.5, ink);
+            let label = p.ellipsize(st, long_label(label), cw - 39.0 - 12.0);
+            p.mid(b.0 + 39.0, mid, st, &label);
+            if col == 0 && line > 0 {
+                p.rule(x + 1.0, b.1, iw - 2.0, TILE_EDGE);
+            }
+            buttons.push((*kind, p.hit(b)));
         }
-        if let Some(text) = &panel.text_note {
-            draw_text_wrapped_absolute(
-                canvas,
-                font,
-                x,
-                cy,
-                inner_w,
-                TextStyle::new(1.0, PANEL_TEXT),
-                text,
-            );
+        p.rr((x + cw - 0.5, y + 1.0, 1.0, card_h - 2.0), 0.0, TILE_EDGE);
+        y += card_h + GAP;
+    } else if !commands.is_empty() {
+        let n = commands.len() as f32;
+        let cw = (iw - 6.0 * (n - 1.0)) / n;
+        for (i, (kind, label, enabled)) in commands.into_iter().enumerate() {
+            let b = (x + i as f32 * (cw + 6.0), y, cw, 50.0);
+            let lit = panel.powered && *enabled;
+            p.border(b, 10.0, 1.0, TILE_EDGE, TILE);
+            let (icon, ink) = if lit {
+                (hex(0xbdb7ae), hex(0xd3cdc4))
+            } else {
+                (hex(0x5f5a53), OFF)
+            };
+            let cx = b.0 + cw / 2.0;
+            command_icon(p, *kind, cx, y + 18.0, 18.0, icon);
+            let st = Ui::new(10.0, ink);
+            let label = p.ellipsize(st, label, cw - 6.0);
+            p.center(cx, y + 38.0, st, &label);
+            buttons.push((*kind, p.hit(b)));
         }
+        y += 50.0 + GAP;
     }
 
-    // 6. Session clock, pinned to the bottom (plan §3.2, item 6).
-    let secs = session.as_secs();
+    let cs = iw / CONSOLE_W;
+    let foot = h - PAD - SESSION_H;
+    let console_y = foot - GAP - CONSOLE_H * cs;
+    draw_pins(p, panel, (x, y, iw, console_y - GAP - y), &mut buttons);
+
+    let (t, ejecting) = panel.cartridge_motion.unwrap_or((1.0, false));
+    buttons.extend(draw_console(
+        &mut p.sub(x, console_y, cs),
+        &ConsoleLook {
+            powered: panel.powered,
+            reset_pressed: panel.reset_pressed,
+            lid_open: panel.lid_open,
+            analog: panel.analog1,
+            card: panel.card1_label.as_deref(),
+            card_motion: panel.card_motion,
+            disc: panel.disc_in,
+            disc_t: t,
+            ejecting,
+            spin: view.spin,
+        },
+    ));
+
+    // O visor da sessão, com o brilho do fósforo.
+    let secs = view.session.as_secs();
     let stamp = if secs >= 3600 {
         format!("{}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
     } else {
         format!("{:02}:{:02}", secs / 60, secs % 60)
     };
-    let ty = rect.bottom() - pad - GLYPH_H as i32;
-    draw_text_absolute(
-        canvas,
-        font,
-        x,
-        ty,
-        TextStyle::new(1.0, PANEL_DIM),
-        "sessão",
-        usize::MAX,
-    );
-    let label_w = (GLYPH_W as i32) * "sessão ".chars().count() as i32;
-    draw_text_absolute(
-        canvas,
-        font,
-        x + label_w,
-        ty,
-        TextStyle::new(1.0, PANEL_TEXT),
-        &stamp,
-        usize::MAX,
-    );
+    // Na largura de "0:00:00", para não mudar quando passa de uma hora.
+    let cap = Ui::new(9.0, hex(0x8a857e)).semi().track(0.16);
+    let digits = Ui::new(22.0, BLUE_TEXT).lcd();
+    let sw = p.measure(digits, "0:00:00").max(p.measure(digits, &stamp)) + 24.0;
+    p.rr((x, foot + 1.0, sw, SESSION_H), 8.0, hex(0x2e2b27));
+    p.rr((x, foot, sw, SESSION_H), 8.0, hex(0x0c0b0a));
+    for (k, a) in [(0.0, 200), (1.0, 120), (2.0, 60), (3.0, 25)] {
+        p.rra((x + 6.0, foot + k, sw - 12.0, 1.0), 0.0, (0, 0, 0), a);
+    }
+    let dx = x + 12.0;
+    p.mid(dx, foot + 12.0, cap, tr!("SESSION", "SESSÃO"));
+    let mid = foot + 29.0;
+    for (ox, oy) in [(-1.5, 0.0), (1.5, 0.0), (0.0, -1.5), (0.0, 1.5)] {
+        p.mid(dx + ox, mid + oy, digits.alpha(60), &stamp);
+    }
+    p.mid(dx, mid, digits, &stamp);
 
+    // Quantos cheats estão valendo; a luz fica apagada quando nenhum.
+    let on = panel.cheats.iter().filter(|(_, on)| *on).count();
+    let (text, st) = match on {
+        0 => (
+            tr!("No cheats on", "Nenhum cheat ligado").to_string(),
+            Ui::new(12.0, LABEL),
+        ),
+        1 => (
+            tr!("1 cheat on", "1 cheat ligado").to_string(),
+            Ui::new(13.0, TEXT).semi(),
+        ),
+        n => (
+            tr!(format!("{n} cheats on"), format!("{n} cheats ligados")),
+            Ui::new(13.0, TEXT).semi(),
+        ),
+    };
+    let mid = foot + SESSION_H / 2.0;
+    let led = x + iw - p.right(x + iw, mid, st, &text) - 10.0;
+    if on > 0 {
+        p.led(led, mid, 4.0, LED_GREEN);
+    } else {
+        p.disc(led, mid, 4.0, hex(0x3e3a35));
+    }
     buttons
 }
 
-/// Draw the shelf's own flat side panel (plan revision — moved out of the
-/// warped screen buffer so its text and art render undistorted, the same
-/// treatment the in-game panel already gets): logo/title, cartridge art,
-/// play count, then whatever extra info the No-Intro DAT carried beyond the
-/// bare title, and finally the shelf's own Voltar/Configuracoes buttons.
-/// `None` (nothing selected yet — an empty catalogue) still draws the two
-/// buttons. Returns the clickable buttons drawn this frame, in `rect`'s
-/// (output/canvas) coordinate space — the caller stores them for
-/// `Cabinet::hit_shelf_button`.
-/// The settings screen's flat panel (plan revision: "coloque o painel ... se
-/// for interessante faça secoes na configuração"): title, one button per
-/// section (the current one lit), and "Voltar" pinned at the bottom — the
-/// same bottom-button stack the shelf panel uses.
+/// A seta verde de "há versão nova".
+fn update_arrow(p: &mut Pen, x: f32, mid: f32) -> Rect {
+    let c = LED_GREEN;
+    p.stroke(
+        &[
+            vec![(x + 6.0, mid + 5.0), (x + 6.0, mid - 5.0)],
+            vec![
+                (x + 2.0, mid - 1.0),
+                (x + 6.0, mid - 5.0),
+                (x + 10.0, mid - 1.0),
+            ],
+        ],
+        2.0,
+        c,
+    );
+    p.hit((x - 4.0, mid - 12.0, 20.0, 24.0))
+}
+
+/// A coluna da tela inicial: marca, estante, manual e configurações, o
+/// console vazio e as versões no pé.
+fn draw_home(
+    p: &mut Pen,
+    w: f32,
+    h: f32,
+    view: &PanelView,
+) -> (Vec<(PanelButton, Rect)>, UpdateArrowRects) {
+    let (x, iw) = (PAD, w - 2.0 * PAD);
+    let mut buttons = Vec::new();
+    let mut y = PAD + 6.0;
+    match p.image_size(PANEL_CONSOLE_LOGO_IMG) {
+        Some((lw, lh)) => {
+            let hh = 118.0 * lh / lw.max(1.0);
+            p.image(PANEL_CONSOLE_LOGO_IMG, (x, y, iw, hh));
+            y += hh + 10.0 + GAP;
+        }
+        None => {
+            p.center(x + iw / 2.0, y + 20.0, Ui::new(26.0, INK).bold(), BRAND);
+            y += 40.0 + GAP;
+        }
+    }
+    buttons.push((PanelButton::Insert, p.accent((x, y, iw, 52.0), "", "")));
+    let st = Ui::new(15.0, hex(0xf3f7ff)).semi().track(0.08);
+    let label = tr!("GAME SHELF", "ESTANTE DE GAMES");
+    let left = x + (iw - p.measure(st, label) - 10.0 - p.keycap_w("A")) / 2.0;
+    let right = left + p.mid(left, y + 26.0, st, label);
+    p.keycap(right + 10.0, y + 26.0, "A");
+    y += 52.0 + GAP;
+
+    const ROW: f32 = 46.0;
+    let mut rows = vec![
+        (
+            PanelButton::ConsoleManual,
+            tr!("Console manual", "Manual do console"),
+            "",
+        ),
+        (
+            PanelButton::Settings,
+            tr!("Settings", "Configurações"),
+            "START",
+        ),
+    ];
+    if view.dev_mode {
+        rows.push((PanelButton::Dev, "Dev", ""));
+    }
+    let list_h = ROW * rows.len() as f32 + 2.0;
+    p.border((x, y, iw, list_h), 10.0, 1.0, TILE_EDGE, TILE);
+    for (i, (kind, label, key)) in rows.into_iter().enumerate() {
+        let ry = y + 1.0 + i as f32 * ROW;
+        let mid = ry + ROW / 2.0;
+        if i > 0 {
+            p.rule(x + 1.0, ry, iw - 2.0, TILE_EDGE);
+        }
+        command_icon(p, kind, x + 24.0, mid, 18.0, hex(0xbdb7ae));
+        let mut lx = x + 45.0;
+        if !key.is_empty() {
+            lx += p.keycap(lx, mid, key) + 10.0;
+        }
+        p.mid(lx, mid, Ui::new(14.0, TEXT), label);
+        buttons.push((kind, p.hit((x, ry, iw, ROW))));
+    }
+    y += list_h + GAP;
+
+    // O pé: as duas versões, cada uma com a seta quando há update.
+    let st = Ui::new(11.0, CAPTION);
+    let mid = h - PAD - st.line_h() / 2.0;
+    let mut names = view.nameplate.lines();
+    // Só a versão: o nome já está na logo.
+    let app = names.next().unwrap_or("").trim();
+    let app = app.strip_prefix(BRAND).unwrap_or(app).trim();
+    let core = names.next().unwrap_or("").trim();
+    let mut arrows = (None, None);
+    let aw = p.mid(x, mid, st, app);
+    if view.updates.0 {
+        arrows.0 = Some(update_arrow(p, x + aw + 6.0, mid));
+    }
+    let right = if view.updates.1 {
+        arrows.1 = Some(update_arrow(p, x + iw - 12.0, mid));
+        x + iw - 18.0
+    } else {
+        x + iw
+    };
+    p.right(right, mid, st, core);
+
+    let cs = iw / CONSOLE_W;
+    let console_y = h - PAD - st.line_h() - GAP - CONSOLE_H * cs;
+    // Aqui o console é só mobília: sem jogo, nenhum botão dele age.
+    draw_console(
+        &mut p.sub(x, console_y, cs),
+        &ConsoleLook {
+            powered: false,
+            reset_pressed: false,
+            lid_open: false,
+            analog: false,
+            card: None,
+            card_motion: None,
+            disc: false,
+            disc_t: 0.0,
+            ejecting: false,
+            spin: view.spin,
+        },
+    );
+
+    let warn = Ui::new(12.0, PANEL_WARN);
+    if let Some(label) = view.core_prompt {
+        let text = tr!(
+            "To play, download the PCSX Rearmed core first.",
+            "Para jogar é necessário baixar o núcleo PCSX Rearmed."
+        );
+        for line in p.wrap(warn, text, iw) {
+            p.text(x, y, warn, &line);
+            y += 17.0;
+        }
+        let b = (x, y + 5.0, iw, 40.0);
+        if b.1 + b.3 <= console_y {
+            let r = p.soft(b, label, "", true);
+            buttons.push((PanelButton::CoreDownload, r));
+        }
+    } else if let Some(status) = view.core_status {
+        for line in p.wrap(warn, status, iw).iter().take(3) {
+            p.text(x, y, warn, line);
+            y += 17.0;
+        }
+    }
+    (buttons, arrows)
+}
+
+/// O painel das configurações: título, a lista de seções e o Voltar.
 pub(super) fn draw_settings_panel(
     canvas: &mut WindowCanvas,
-    font: &mut Texture,
+    font: &mut Fonts,
+    images: &HashMap<u64, ImgTex>,
     panel: Option<&SettingsPanelInfo>,
     rect: Rect,
 ) -> Vec<(SettingsButton, Rect)> {
     if rect.width() == 0 {
         return Vec::new();
     }
-    canvas.set_draw_color(Color::RGB(PANEL_BG.0, PANEL_BG.1, PANEL_BG.2));
-    let _ = canvas.fill_rect(rect);
-
-    let pad = 20i32;
-    let inner_w = rect.width().saturating_sub(pad as u32 * 2);
-    let x = rect.x() + pad;
-    let mut y = rect.y() + pad;
-
+    let (mut p, w, h) = open_panel(canvas, font, images, rect);
+    let p = &mut p;
+    let (x, iw) = (PAD, w - 2.0 * PAD);
     let Some(panel) = panel else {
         return Vec::new();
     };
-    draw_text_wrapped_absolute(
-        canvas,
-        font,
-        x,
-        y,
-        inner_w,
-        TextStyle::new(2.0, PANEL_TEXT),
-        &panel.title,
-    );
-    y += 2 * GLYPH_H as i32 + 16;
+    let title = Ui::new(26.0, INK).bold();
+    let shown = p.ellipsize(title, &panel.title, iw);
+    p.text(x, PAD + 30.0, title, &shown);
+    let y = PAD + 30.0 + title.line_h() + 16.0;
 
-    let btn_h = (GLYPH_H + 12) as i32;
-    let back_rect = Rect::new(x, rect.bottom() - pad - btn_h, inner_w, btn_h as u32);
+    let back = (x, h - PAD - 40.0, iw, 40.0);
     let mut buttons = vec![(
         SettingsButton::Back,
-        draw_button(canvas, font, back_rect, "Voltar", true),
+        p.soft(back, tr!("Back", "Voltar"), "", true),
     )];
 
-    // Section buttons, top to bottom under the title — the currently shown
-    // section lit, the others dim (same lit/dim language as every other
-    // panel button).
-    let limit = back_rect.y() - 12;
+    let n = panel.sections.len();
+    let row = 44.0f32.min((back.1 - GAP - y - 2.0) / n.max(1) as f32);
+    p.border((x, y, iw, row * n as f32 + 2.0), 10.0, 1.0, TILE_EDGE, TILE);
     for (i, name) in panel.sections.iter().enumerate() {
-        if y + btn_h > limit {
-            break;
+        let ry = y + 1.0 + i as f32 * row;
+        let lit = i == panel.selected;
+        if lit {
+            // As pontas da lista acompanham o canto do cartão.
+            let b = (x + 1.0, ry, iw - 2.0, row);
+            let edge = i == 0 || i + 1 == n;
+            p.rr(b, if edge { 9.0 } else { 0.0 }, hex(0x3a3631));
+            if edge && n > 1 {
+                let cy = if i == 0 { ry + 10.0 } else { ry };
+                p.rr((b.0, cy, b.2, row - 10.0), 0.0, hex(0x3a3631));
+            }
         }
-        let r = Rect::new(x, y, inner_w, btn_h as u32);
-        buttons.push((
-            SettingsButton::Section(i),
-            draw_button(canvas, font, r, name, i == panel.selected),
-        ));
-        y += btn_h + 8;
+        if i > 0 {
+            p.rule(x + 1.0, ry, iw - 2.0, TILE_EDGE);
+        }
+        let st = if lit {
+            Ui::new(14.0, INK).semi()
+        } else {
+            Ui::new(14.0, hex(0xc9c3b9))
+        };
+        let mut nx = x + 15.0;
+        if lit {
+            // A seta aponta para a TV, onde a seção está aberta.
+            nx += p.mid(nx, ry + row / 2.0, Ui::new(14.0, LABEL), "‹") + 8.0;
+        }
+        p.mid(nx, ry + row / 2.0, st, name);
+        buttons.push((SettingsButton::Section(i), p.hit((x, ry, iw, row))));
     }
-
     buttons
 }
 
+/// Uma linha rótulo/valor da ficha do jogo.
+fn kv_row(p: &mut Pen, x: f32, y: f32, w: f32, label: &str, value: &str) {
+    let mid = y + 16.0;
+    let lw = p.mid(x + 2.0, mid, Ui::new(13.5, LABEL), label);
+    let st = Ui::new(13.5, INK);
+    let value = p.ellipsize(st, value, w - lw - 18.0);
+    p.right(x + w - 2.0, mid, st, &value);
+    p.rule(x, y + 32.0, w, hex(0x2a2723));
+}
+
+/// O painel da estante: a arte do jogo em foco, as abas, a ficha (ou a
+/// imagem da aba) e os botões. Sem jogo em foco, só os botões.
 pub(super) fn draw_shelf_panel(
     canvas: &mut WindowCanvas,
-    font: &mut Texture,
+    font: &mut Fonts,
     images: &HashMap<u64, ImgTex>,
     panel: Option<&ShelfPanelInfo>,
     rect: Rect,
@@ -492,561 +720,262 @@ pub(super) fn draw_shelf_panel(
     if rect.width() == 0 {
         return Vec::new();
     }
-    canvas.set_draw_color(Color::RGB(PANEL_BG.0, PANEL_BG.1, PANEL_BG.2));
-    let _ = canvas.fill_rect(rect);
-
-    let pad = 20i32;
-    let inner_w = rect.width().saturating_sub(pad as u32 * 2);
-    let x = rect.x() + pad;
-    let y = rect.y() + pad;
-    let panel_favorite = panel.and_then(|p| p.favorite);
-    let panel_achievements = panel.is_some_and(|p| p.achievements);
-    let panel_ach_reason = panel.and_then(|p| p.achievements_reason.as_deref());
-
-    // Stacked buttons at the bottom, "Favoritar" / "Conquistas" /
-    // "Configurações" / "Voltar" top to bottom — "Voltar" always the last
-    // one (plan revision: "botao voltar sempre o ultimo botao do painel,
-    // acima dele coloque configurações e depois acima o de favoritos");
-    // "Conquistas" sits between favoritar e configurações (plan revision:
-    // "quando ligar o RA colocar botão de lista de conquistas entre
-    // favoritar e configurações"); "Atualizar" moved out of the panel into
-    // the header row beside "histórico".
-    let btn_h = (GLYPH_H + 12) as i32;
-    let back_rect = Rect::new(x, rect.bottom() - pad - btn_h, inner_w, btn_h as u32);
-    let settings_rect = Rect::new(x, back_rect.y() - 8 - btn_h, inner_w, btn_h as u32);
-    // A pilha cresce para cima: Conquistas (quando o RA identificou) e
-    // Favoritar — cada um só quando existe, e o corte do corpo acompanha
-    // o botão de cima de verdade. O Manual vive nas abas do topo.
-    let mut top = settings_rect.y();
-    let ach_rect = panel_achievements.then(|| {
-        let r = Rect::new(x, top - 8 - btn_h, inner_w, btn_h as u32);
-        top = r.y();
-        r
-    });
-    let fav_rect = panel_favorite.map(|_| {
-        let r = Rect::new(x, top - 8 - btn_h, inner_w, btn_h as u32);
-        top = r.y();
-        r
-    });
-    let mut buttons = vec![
-        (
-            ShelfButton::Back,
-            draw_button(canvas, font, back_rect, "Voltar", true),
-        ),
-        (
-            ShelfButton::Settings,
-            draw_button(canvas, font, settings_rect, "Configurações", true),
-        ),
-    ];
-    if let Some(ach_r) = ach_rect {
-        // Bloqueado (RA marcou o hash como versão não suportada): botão
-        // apagado com o motivo no rótulo e SEM hit — clicar não faz nada
-        // (plan revision: "mostrar mas deixar desativado").
-        match panel_ach_reason {
-            Some(reason) => {
-                let _ = draw_button(
-                    canvas,
-                    font,
-                    ach_r,
-                    &format!("Conquistas ({reason})"),
-                    false,
-                );
-            }
-            None => buttons.push((
-                ShelfButton::ShelfAchievements,
-                draw_button(canvas, font, ach_r, "Conquistas", true),
-            )),
+    let (mut p, w, h) = open_panel(canvas, font, images, rect);
+    let buttons = draw_shelf_column(&mut p, panel, w, h);
+    let focus = panel.and_then(|p| p.focus);
+    if let Some((_, r)) = buttons.iter().find(|(b, _)| Some(*b) == focus) {
+        canvas.set_draw_color(Color::RGB(BLUE_TEXT.0, BLUE_TEXT.1, BLUE_TEXT.2));
+        for e in 2..4 {
+            let (w, h) = (r.width() + 2 * e, r.height() + 2 * e);
+            let _ = canvas.draw_rect(Rect::new(r.x() - e as i32, r.y() - e as i32, w, h));
         }
     }
-    // The favorite button sits above the trio, drawn before the early
-    // `None` return so it never depends on the panel having content.
-    if let (Some(fav), Some(fav_r)) = (panel_favorite, fav_rect) {
-        buttons.push((
-            ShelfButton::ToggleFavorite,
-            draw_button(
-                canvas,
-                font,
-                fav_r,
-                if fav { "Remover favorito" } else { "Favoritar" },
-                true,
-            ),
-        ));
-    }
+    buttons
+}
 
+fn draw_shelf_column(
+    p: &mut Pen,
+    panel: Option<&ShelfPanelInfo>,
+    w: f32,
+    h: f32,
+) -> Vec<(ShelfButton, Rect)> {
+    const GAP: f32 = 12.0;
+    let (x, iw) = (PAD, w - 2.0 * PAD);
+    let mut buttons = Vec::new();
+
+    let mut bottom = h - PAD - 36.0;
+    let half = (iw - 8.0) / 2.0;
+    let r = p.soft(
+        (x, bottom, half, 36.0),
+        tr!("Settings", "Configurações"),
+        "",
+        true,
+    );
+    buttons.push((ShelfButton::Settings, r));
+    let r = p.soft(
+        (x + half + 8.0, bottom, half, 36.0),
+        tr!("Back", "Voltar"),
+        "",
+        true,
+    );
+    buttons.push((ShelfButton::Back, r));
+    if let Some(fav) = panel.and_then(|p| p.favorite) {
+        bottom -= 8.0 + 42.0;
+        let label = if fav {
+            tr!("★ Remove favorite", "★ Remover favorito")
+        } else {
+            tr!("★ Add favorite", "★ Favoritar")
+        };
+        let r = p.accent((x, bottom, iw, 42.0), label, "");
+        buttons.push((ShelfButton::ToggleFavorite, r));
+    }
+    if let Some(working) = panel.and_then(|p| p.create_poly) {
+        bottom -= 8.0 + 36.0;
+        let label = if working {
+            tr!("Creating .poly…", "Criando .poly…")
+        } else {
+            tr!("Create .poly", "Criar .poly")
+        };
+        let r = p.soft((x, bottom, iw, 36.0), label, "", !working);
+        if !working {
+            buttons.push((ShelfButton::CreatePoly, r));
+        }
+    }
     let Some(panel) = panel else {
         return buttons;
     };
-
-    // Everything above the buttons — same cutoff rule `draw_panel` uses
-    // for its command rows: a clean stop beats spilling into the buttons.
-    // The cutoff is the TOP OF THE FIRST BUTTON ACTUALLY DRAWN (the stack
-    // grows upward from "Voltar") — an earlier revision stopped one button
-    // short, which was harmless while that slot sat empty and became a real
-    // overflow the moment the RA's "Conquistas" button filled it (the info
-    // text ran straight over the button).
-    let limit = top - 12;
-
-    let cy = if let Some(id) = panel.logo_img {
-        draw_image_absolute(canvas, images, id, x, y, inner_w, 110);
-        y + 110
-    } else {
-        draw_text_wrapped_absolute(
-            canvas,
-            font,
-            x,
-            y,
-            inner_w,
-            TextStyle::new(2.0, PANEL_TEXT),
-            &panel.title,
-        )
-    };
-
-    // Abas (plan revision: "a ideia é mostrar um info de cada vez mesmo em
-    // resolução grande, mudar ao clicar") — o corpo mostra SÓ os blocos da
-    // seção ativa: capa traseira (imagem), cartucho (imagem) ou
-    // informações (lançamento + campos do DAT/RA). Os três botões do topo
-    // trocam a aba; a seção sem conteúdo mostra um aviso dim.
-    let capa_blocks: Vec<PanelBlock> = panel
-        .backcover_img
-        .map(|id| vec![PanelBlock::Image(id, 280)])
-        .unwrap_or_default();
-    let cart_blocks: Vec<PanelBlock> = panel
-        .cartridge_img
-        .map(|id| vec![PanelBlock::Image(id, 210)])
-        .unwrap_or_default();
-    let mut info_blocks: Vec<PanelBlock> = Vec::new();
-    if panel.release.is_some() || !panel.info.is_empty() {
-        info_blocks.push(PanelBlock::Title("Informações Gerais"));
+    if panel.title.is_empty() {
+        // Sem jogo em foco (o histórico, a estante vazia): só a marca.
+        p.image(
+            PANEL_CONSOLE_LOGO_IMG,
+            (x + iw / 2.0 - 59.0, PAD + 6.0, 118.0, 110.0),
+        );
+        return buttons;
     }
-    if let Some(release) = &panel.release {
-        info_blocks.push(PanelBlock::Field("lançamento", release));
-    }
-    for (label, value) in &panel.info {
-        // A linha de conquistas ganha a medalha de prêmio do RA quando o
-        // servidor concedeu um.
-        match panel.award_img.filter(|_| label == "conquistas") {
-            Some(medal) => info_blocks.push(PanelBlock::RaField(label, value, medal)),
-            None => info_blocks.push(PanelBlock::Field(label, value)),
+    let limit = bottom - GAP;
+
+    let logo_w = 250.0f32.min(iw);
+    let logo = (x + (iw - logo_w) / 2.0, PAD, logo_w, 116.0);
+    let mut y = match panel.logo_img.and_then(|id| p.image_size(id)) {
+        Some((lw, lh)) => {
+            let lh = (logo_w * lh / lw.max(1.0)).min(116.0);
+            logo_or_title(p, panel.logo_img, "", (logo.0, PAD, logo_w, lh))
         }
-    }
-    // O bloco HowLongToBeat fecha a aba: o cabeçalho com o ícone e uma
-    // barra por estilo — em blocos separados para o scroll encaixar o que
-    // couber (o bloco inteiro não cabia e o `break` o pulava inteiro).
-    // A seção de nota da IGDB, entre as infos gerais e o HowLongToBeat.
-    if let Some(igdb) = &panel.igdb {
-        info_blocks.push(PanelBlock::SectionHead(igdb.icon, "IGDB"));
-        info_blocks.push(PanelBlock::Field("nota", &igdb.nota));
-    }
-    if let Some(hltb) = &panel.hltb {
-        if !hltb.rows.is_empty() {
-            info_blocks.push(PanelBlock::SectionHead(hltb.icon, "HowLongToBeat"));
-            for bar in &hltb.rows {
-                info_blocks.push(PanelBlock::Field(&bar.label, &bar.text));
-            }
-        }
-    }
-    let manual_blocks: Vec<PanelBlock> = panel
-        .manual_first_page
-        .map(|id| vec![PanelBlock::Image(id, 280)])
-        .unwrap_or_default();
-    let (blocks, empty_label): (Vec<PanelBlock>, &str) = match panel.section {
-        PanelSection::CapaTraseira => (capa_blocks, "sem capa traseira"),
-        PanelSection::Cartucho => (cart_blocks, "sem disco"),
-        PanelSection::Informacoes => (info_blocks, "sem informações"),
-        PanelSection::Manual => (manual_blocks, "sem manual"),
-    };
+        None => logo_or_title(p, None, &panel.title, (x, PAD, iw, 116.0)),
+    } + GAP;
 
     let has = |s: PanelSection| match s {
         PanelSection::CapaTraseira => panel.backcover_img.is_some(),
         PanelSection::Cartucho => panel.cartridge_img.is_some(),
         PanelSection::Informacoes => {
-            panel.release.is_some() || !panel.info.is_empty() || panel.hltb.is_some()
+            panel.release.is_some()
+                || !panel.info.is_empty()
+                || panel.hltb.is_some()
+                || panel.igdb.is_some()
         }
         PanelSection::Manual => panel.manual_first_page.is_some(),
     };
+    p.rr((x, y, iw, 72.0), 10.0, hex(0x0c0b0a));
+    let tab_w = (iw - 6.0) / 2.0;
+    for (n, (sec, label)) in [
+        (PanelSection::Informacoes, tr!("information", "informações")),
+        (
+            PanelSection::CapaTraseira,
+            tr!("back cover", "capa traseira"),
+        ),
+        (PanelSection::Manual, "manual"),
+        (PanelSection::Cartucho, tr!("disc", "disco")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = (
+            x + 3.0 + (n % 2) as f32 * tab_w,
+            y + 3.0 + (n / 2) as f32 * 33.0,
+            tab_w,
+            33.0,
+        );
+        let st = if panel.section == sec {
+            p.rr(b, 7.0, hex(0x3a3631));
+            Ui::new(13.5, INK).semi()
+        } else if has(sec) {
+            Ui::new(13.5, hex(0xc4bdb2))
+        } else {
+            Ui::new(13.5, OFF)
+        };
+        p.center(b.0 + tab_w / 2.0, b.1 + 16.5, st, label);
+        buttons.push((ShelfButton::PanelJump(sec), p.hit(b)));
+    }
+    y += 72.0 + GAP;
 
-    // A aba ativa transborda? (só "informações", com muitos campos,
-    // realisticamente) — se sim, o `scroll` do caller pula blocos dentro
-    // dela; as outras seções têm um bloco só.
-    let total_h: i32 = blocks.iter().map(|b| panel_block_height(inner_w, b)).sum();
-    let scrollable = cy + total_h > limit;
-
-    let scroll_btn_h = btn_h;
-    let start = if scrollable {
-        panel.scroll.min(blocks.len().saturating_sub(1))
-    } else {
-        0
+    let (image, hit, empty) = match panel.section {
+        PanelSection::CapaTraseira => (
+            panel.backcover_img,
+            ShelfButton::Backcover,
+            tr!("no back cover", "sem capa traseira"),
+        ),
+        PanelSection::Cartucho => (
+            panel.cartridge_img,
+            ShelfButton::Cartridge,
+            tr!("no disc", "sem disco"),
+        ),
+        PanelSection::Manual => (
+            panel.manual_first_page,
+            ShelfButton::Manual,
+            tr!("no manual", "sem manual"),
+        ),
+        PanelSection::Informacoes => {
+            draw_facts(p, panel, x, y, iw, limit);
+            return buttons;
+        }
     };
-
-    // Plan revision ("eu queria aqueles 3 botões de organização das infos
-    // do game na tela grande também"): os saltos ficam SEMPRE visíveis com
-    // jogo focused — em telas grandes o conteúdo costuma caber sem rolagem
-    // e antes os botões nem apareciam. Sem transbordo o salto é no-op
-    // (tudo já está na tela). Como a fileira de baixo das antigas setas
-    // sumiu, o corpo ganha o espaço dela de volta.
-    let gap = 6i32;
-    let half = (inner_w as i32 - gap) / 2;
-    let active = panel.section;
-    // Quatro abas em duas fileiras: informações | capa traseira, depois
-    // manual | disco (a aba "cartucho" do SNES virou "disco" — o PSX não
-    // tem cartucho).
-    let tabs = [
-        (
-            ShelfButton::PanelJump(PanelSection::Informacoes),
-            "informações",
-            active == PanelSection::Informacoes || has(PanelSection::Informacoes),
-        ),
-        (
-            ShelfButton::PanelJump(PanelSection::CapaTraseira),
-            "capa traseira",
-            active == PanelSection::CapaTraseira || has(PanelSection::CapaTraseira),
-        ),
-        (
-            ShelfButton::PanelJump(PanelSection::Manual),
-            "manual",
-            active == PanelSection::Manual || has(PanelSection::Manual),
-        ),
-        (
-            ShelfButton::PanelJump(PanelSection::Cartucho),
-            "disco",
-            active == PanelSection::Cartucho || has(PanelSection::Cartucho),
-        ),
-    ];
-    // Respiro entre a logo/título e a fileira de botões: sem ele os botões
-    // nascem colados na borda de baixo da logo (plan revision: "baixar um
-    // pouco para os botões não ficarem sobrepostos com a logo").
-    let mut body_top = cy + 10;
-    for (n, (btn, label, lit)) in tabs.iter().enumerate() {
-        let row = (n / 2) as i32;
-        let col = (n % 2) as i32;
-        let r = Rect::new(
-            x + col * (half + gap),
-            body_top + row * (scroll_btn_h + 8),
-            half as u32,
-            scroll_btn_h as u32,
-        );
-        buttons.push((*btn, draw_button(canvas, font, r, label, *lit)));
-    }
-    body_top += (scroll_btn_h + 8) * 2;
-
-    let mut cy = body_top;
-    if blocks.is_empty() {
-        // Aba escolhida sem conteúdo (não tem a arte local, o DAT não
-        // trouxe campos) — aviso dim em vez de corpo vazio.
-        let _ = draw_text_wrapped_absolute(
-            canvas,
-            font,
-            x,
-            cy,
-            inner_w,
-            TextStyle::new(1.0, PANEL_DIM),
-            empty_label,
-        );
-    }
-    for block in &blocks[start..] {
-        let h = panel_block_height(inner_w, block);
-        if cy + h > limit {
-            break;
-        }
-        let block_top = cy;
-        cy = draw_panel_block(canvas, font, images, x, cy, inner_w, block);
-        // The back cover is clickable (plan revision: "ao clicar no back
-        // cover possibilitar mostrar em tamanho maior, com botão de
-        // fechar") — outline it as the affordance and hand the hit rect up.
-        if let (PanelBlock::Image(id, _), Some(bc)) = (block, panel.backcover_img) {
-            if *id == bc {
-                let hit = Rect::new(x, block_top, inner_w, h.max(1) as u32);
-                // Borda preta (plan revision: "a borda do back cover coloque
-                // em preto") — discreta sobre o painel claro.
-                canvas.set_draw_color(Color::RGBA(0, 0, 0, 200));
-                let _ = canvas.draw_rect(hit);
-                buttons.push((ShelfButton::Backcover, hit));
-            }
-        }
-        // O cartucho ganha o mesmo tratamento do back cover (plan revision:
-        // "colocar zoom igual ao backcover no cartucho").
-        if let (PanelBlock::Image(id, _), Some(cc)) = (block, panel.cartridge_img) {
-            if *id == cc {
-                let hit = Rect::new(x, block_top, inner_w, h.max(1) as u32);
-                canvas.set_draw_color(Color::RGBA(0, 0, 0, 200));
-                let _ = canvas.draw_rect(hit);
-                buttons.push((ShelfButton::Cartridge, hit));
-            }
-        }
-        // E a primeira página do manual (plan revision: "ao clicar abrir
-        // nele visualização") — abre o leitor de páginas.
-        if let (PanelBlock::Image(id, _), Some(mp)) = (block, panel.manual_first_page) {
-            if *id == mp {
-                let hit = Rect::new(x, block_top, inner_w, h.max(1) as u32);
-                canvas.set_draw_color(Color::RGBA(0, 0, 0, 200));
-                let _ = canvas.draw_rect(hit);
-                buttons.push((ShelfButton::Manual, hit));
-            }
+    match image.and_then(|id| p.image(id, (x, y, iw, (limit - y).max(1.0)))) {
+        Some(b) => buttons.push((hit, p.hit(b))),
+        None => {
+            p.text(x, y, Ui::new(13.5, LABEL), empty);
         }
     }
-
-    // (sem fileira de setas embaixo — os saltos nomeados acima cobrem a
-    // navegação do corpo)
-
     buttons
 }
 
-/// One scrollable piece of the shelf panel's body (plan revision: "criar
-/// rolagem no painel quando necessario") — see `draw_shelf_panel`.
-/// `Release` stays its own variant rather than folding into `Field`
-/// because it draws label and value on the *same* line (a small
-/// headline stat), unlike `Field`'s stacked label-then-value.
-pub(super) enum PanelBlock<'a> {
-    Image(u64, u32),
-    /// Título de seção da aba ("Informações Gerais"), centralizado.
-    Title(&'a str),
-    /// label/valor com a medalha de prêmio à esquerda do valor — a linha
-    /// "conquistas" quando o servidor concedeu um prêmio ao jogo.
-    RaField(&'a str, &'a str, u64),
-    Field(&'a str, &'a str),
-    /// Cabeçalho de seção: ícone + título em negrito (IGDB, HowLongToBeat).
-    SectionHead(u64, &'a str),
-}
-
-/// `block`'s height in pixels, gap included — must match `draw_panel_block`
-/// exactly, or "does it fit" and "how tall did it draw" disagree (the bug
-/// `draw_shelf_panel`'s own history note above the `info` loop describes).
-pub(super) fn panel_block_height(inner_w: u32, block: &PanelBlock) -> i32 {
-    match block {
-        PanelBlock::Image(_, h) => 8 + *h as i32,
-        PanelBlock::Title(_) => 10 + GLYPH_H as i32,
-        PanelBlock::RaField(label, value, _) => {
-            10 + wrapped_height(inner_w, 1, label) + wrapped_height(inner_w, 1, value)
-        }
-        PanelBlock::Field(label, value) => {
-            10 + wrapped_height(inner_w, 1, label) + wrapped_height(inner_w, 1, value)
-        }
-        PanelBlock::SectionHead(_, _) => 8 + HLTB_ICON + 4,
+/// A aba de informações, como no SixteeN: a ficha e, embaixo, os blocos do
+/// IGDB e do HowLongToBeat lado a lado. Com mais linhas do que cabe, `scroll`
+/// pula as primeiras; os blocos ficam garantidos.
+fn draw_facts(p: &mut Pen, panel: &ShelfPanelInfo, x: f32, y: f32, w: f32, limit: f32) {
+    const ROW_H: f32 = 33.0;
+    let release = panel
+        .release
+        .iter()
+        .map(|r| (tr!("released", "lançamento"), r.as_str()));
+    let info = panel.info.iter().map(|(l, v)| (l.as_str(), v.as_str()));
+    let rows: Vec<(&str, &str)> = release.chain(info).collect();
+    let has_tiles = panel.igdb.is_some() || panel.hltb.is_some();
+    if rows.is_empty() && !has_tiles {
+        p.text(
+            x,
+            y,
+            Ui::new(13.5, LABEL),
+            tr!("no information", "sem informações"),
+        );
+        return;
     }
+    let mut y = y;
+    if !rows.is_empty() {
+        p.caption(x, y, tr!("General information", "Informações gerais"));
+        y += 18.0;
+        let room = limit - y - if has_tiles { GAP + STAT_H } else { 0.0 };
+        let fit = (room / ROW_H).floor().max(0.0) as usize;
+        let start = panel.scroll.min(rows.len().saturating_sub(fit));
+        for (l, v) in rows.iter().skip(start).take(fit) {
+            kv_row(p, x, y, w, l, v);
+            y += ROW_H;
+        }
+        y += GAP;
+    }
+    if !has_tiles || y + STAT_H > limit + 1.0 {
+        return;
+    }
+    let half = (w - 10.0) / 2.0;
+    let igdb = panel.igdb.as_ref().map(|i| {
+        let (value, unit) = i.nota.split_once(" / ").unwrap_or((&i.nota, ""));
+        (i.icon, value, unit)
+    });
+    let hltb = panel.hltb.as_ref().map(|h| {
+        let value = h.rows.first().map_or("", |r| r.text.as_str());
+        (h.icon, value, "")
+    });
+    stat_tile(p, x, y, half, "IGDB", igdb);
+    stat_tile(p, x + half + 10.0, y, half, "HowLongToBeat", hltb);
 }
 
-/// Ícone do HowLongToBeat no cabeçalho do bloco (quadrado, com o glifo da
-/// legenda dentro) e altura da barra de tempo (o glifo + respiro em cima e
-/// embaixo para o tempo caber escrito dentro).
-pub(super) const HLTB_ICON: i32 = 40;
+/// Altura de um bloco de número.
+const STAT_H: f32 = 70.0;
 
-/// Draw `block` at `cy`, returning the y just past it.
-pub(super) fn draw_panel_block(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    images: &HashMap<u64, ImgTex>,
-    x: i32,
-    cy: i32,
-    inner_w: u32,
-    block: &PanelBlock,
-) -> i32 {
-    match block {
-        PanelBlock::Image(id, h) => {
-            let cy = cy + 8;
-            draw_image_absolute(canvas, images, *id, x, cy, inner_w, *h);
-            cy + *h as i32
-        }
-        PanelBlock::Title(t) => {
-            let cy = cy + 10;
-            draw_text_centered_absolute(
-                canvas,
-                font,
-                x,
-                cy,
-                inner_w,
-                TextStyle::bold(1.0, PANEL_TEXT),
-                t,
-            )
-        }
-        PanelBlock::RaField(label, value, medal) => {
-            let cy = cy + 10;
-            let cy = draw_text_centered_absolute(
-                canvas,
-                font,
-                x,
-                cy,
-                inner_w,
-                TextStyle::new(1.0, PANEL_DIM),
-                label,
-            );
-            // Número + medalha como uma unidade, centrados — a fonte é
-            // monoespaçada (GLYPH_W por caractere no size 1), então o fim do
-            // texto é conhecido sem medição.
-            let value_w = value.chars().count() as i32 * GLYPH_W as i32;
-            let total = value_w + AWARD_MEDAL_GAP + AWARD_MEDAL_W;
-            let vx = if total <= inner_w as i32 {
-                x + (inner_w as i32 - total) / 2
-            } else {
-                x
+/// Um bloco de número: o ícone e o nome pequenos e, embaixo, o número grande
+/// ("92" + " / 100"). `data` é `(ícone, valor, de quanto)`; sem dado, um
+/// travessão apagado.
+fn stat_tile(p: &mut Pen, x: f32, y: f32, w: f32, name: &str, data: Option<(u64, &str, &str)>) {
+    p.border((x, y, w, STAT_H), 10.0, 1.0, TILE_EDGE, TILE);
+    let left = x + 13.0;
+    let mut name_x = left;
+    if let Some((icon, ..)) = data {
+        p.image(icon, (left, y + 11.0, 20.0, 20.0));
+        name_x += 26.0;
+    }
+    let st = Ui::new(11.0, LABEL);
+    let name = p.ellipsize(st, name, x + w - 4.0 - name_x);
+    p.mid(name_x, y + 21.0, st, &name);
+    let mid = y + 48.0;
+    let mut big = Ui::new(22.0, INK).bold();
+    match data {
+        Some((_, value, unit)) if !value.is_empty() => {
+            let small = Ui::new(12.0, CAPTION);
+            let unit = match unit {
+                "" => String::new(),
+                u => format!(" / {u}"),
             };
-            draw_text_absolute(
-                canvas,
-                font,
-                vx,
-                cy,
-                TextStyle::new(1.0, PANEL_TEXT),
-                value,
-                usize::MAX,
-            );
-            draw_image_absolute(
-                canvas,
-                images,
-                *medal,
-                vx + value_w + AWARD_MEDAL_GAP,
-                cy + (GLYPH_H as i32 - AWARD_MEDAL_H) / 2,
-                AWARD_MEDAL_W as u32,
-                AWARD_MEDAL_H as u32,
-            );
-            cy + GLYPH_H as i32
+            while p.measure(big, value) + p.measure(small, &unit) > w - 24.0 && big.px > 12.0 {
+                big.px -= 1.0;
+            }
+            let vw = p.mid(left, mid, big, value);
+            // Os dois na mesma linha de base: o menor desce a diferença.
+            p.mid(left + vw, mid + (big.px - small.px) * 0.36, small, &unit);
         }
-        PanelBlock::Field(label, value) => {
-            let cy = cy + 10;
-            let cy = draw_text_centered_absolute(
-                canvas,
-                font,
-                x,
-                cy,
-                inner_w,
-                TextStyle::new(1.0, PANEL_DIM),
-                label,
-            );
-            draw_text_centered_absolute(
-                canvas,
-                font,
-                x,
-                cy,
-                inner_w,
-                TextStyle::new(1.0, PANEL_TEXT),
-                value,
-            )
-        }
-        PanelBlock::SectionHead(icon, titulo) => {
-            // Cabeçalho de seção centrado: o ícone + o título em negrito
-            // como uma unidade.
-            let cy = cy + 8;
-            let legenda = *titulo;
-            let total = HLTB_ICON + 6 + legenda.len() as i32 * (GLYPH_W as i32 + 1) - 1;
-            let hx = x + (inner_w as i32 - total) / 2;
-            draw_image_absolute(
-                canvas,
-                images,
-                *icon,
-                hx,
-                cy,
-                HLTB_ICON as u32,
-                HLTB_ICON as u32,
-            );
-            draw_text_absolute(
-                canvas,
-                font,
-                hx + HLTB_ICON + 8,
-                cy + (HLTB_ICON - GLYPH_H as i32) / 2,
-                TextStyle::bold(1.0, PANEL_TEXT),
-                legenda,
-                usize::MAX,
-            );
-            cy + HLTB_ICON + 4
+        _ => {
+            p.mid(left, mid, Ui::new(22.0, hex(0x6f6a63)).bold(), "—");
         }
     }
 }
 
-/// Draw one clickable panel button: a filled box (brighter/bordered when
-/// `lit`, flush with the panel background otherwise) with `text` centered
-/// inside — clipped to fit the box, with a trailing `...` if it doesn't
-/// (plan revision: `text` used to just draw past the box's edge unclipped
-/// when too long for it, visually merging into whatever sat next to it —
-/// harmless while every label here was short, a real problem once the
-/// Cheats modal started passing database-length descriptions through).
-/// Returns the box's rect for hit-testing.
-pub(super) fn draw_button(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    rect: Rect,
-    text: &str,
-    lit: bool,
-) -> Rect {
-    let (bg, border, fg) = if lit {
-        (PANEL_BTN_BG, PANEL_TEXT, PANEL_TEXT)
-    } else {
-        (PANEL_BG, PANEL_BTN_BG, PANEL_DIM)
-    };
-    canvas.set_draw_color(Color::RGB(border.0, border.1, border.2));
-    let _ = canvas.fill_rect(rect);
-    let inset = Rect::new(
-        rect.x() + 1,
-        rect.y() + 1,
-        rect.width() - 2,
-        rect.height() - 2,
-    );
-    canvas.set_draw_color(Color::RGB(bg.0, bg.1, bg.2));
-    let _ = canvas.fill_rect(inset);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let side_pad = 6i32;
-    let max_chars = (((rect.width() as i32 - side_pad * 2) / GLYPH_W as i32).max(1)) as usize;
-    let shown = clip_label(text, max_chars);
-    let text_w = (GLYPH_W as i32) * shown.chars().count() as i32;
-    let tx = rect.x() + (rect.width() as i32 - text_w).max(4) / 2;
-    let ty = rect.y() + (rect.height() as i32 - GLYPH_H as i32) / 2;
-    draw_text_absolute(
-        canvas,
-        font,
-        tx,
-        ty,
-        TextStyle::new(1.0, fg),
-        &shown,
-        usize::MAX,
-    );
-    rect
-}
-
-/// Uma linha de modal com ícone (memory cards): o mesmo corpo do
-/// `draw_button`, com o quadrado do ícone 16×16 (ampliado para caber) à
-/// esquerda e o rótulo ao lado dele, alinhado à esquerda.
-pub(super) fn draw_icon_row(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    rect: Rect,
-    icon: &Texture,
-    text: &str,
-    lit: bool,
-) -> Rect {
-    let (bg, border, fg) = if lit {
-        (PANEL_BTN_BG, PANEL_TEXT, PANEL_TEXT)
-    } else {
-        (PANEL_BG, PANEL_BTN_BG, PANEL_DIM)
-    };
-    canvas.set_draw_color(Color::RGB(border.0, border.1, border.2));
-    let _ = canvas.fill_rect(rect);
-    canvas.set_draw_color(Color::RGB(bg.0, bg.1, bg.2));
-    let _ = canvas.fill_rect(Rect::new(
-        rect.x() + 1,
-        rect.y() + 1,
-        rect.width() - 2,
-        rect.height() - 2,
-    ));
-
-    // O ícone: quadrado centralizado na altura, ampliado de 16×16 com o
-    // Nearest ligado (pixels retos, nada de borrao).
-    let side = (rect.height() as i32 - 8).max(8);
-    let icon_rect = Rect::new(
-        rect.x() + 4,
-        rect.y() + (rect.height() as i32 - side) / 2,
-        side as u32,
-        side as u32,
-    );
-    let _ = canvas.copy(icon, None, icon_rect);
-
-    let label_x = icon_rect.right() + 6;
-    let max_chars = ((rect.right() - 6 - label_x).max(0) / GLYPH_W as i32).max(1) as usize;
-    let shown = clip_label(text, max_chars);
-    draw_text_absolute(
-        canvas,
-        font,
-        label_x,
-        rect.y() + (rect.height() as i32 - GLYPH_H as i32) / 2,
-        TextStyle::new(1.0, fg),
-        &shown,
-        usize::MAX,
-    );
-    rect
+    #[test]
+    fn panel_keeps_the_width_of_the_approved_design() {
+        assert_eq!(panel_rect(1280, 800).width(), 360);
+        assert_eq!(panel_rect(1920, 1080).width(), 500);
+        assert!((panel_scale(panel_rect(1920, 1080)) - 1.2).abs() < 0.01);
+        assert_eq!(panel_scale(panel_rect(1280, 800)), 1.0);
+    }
 }

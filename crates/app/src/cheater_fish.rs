@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use polystnx_domain::CheatDef;
-use polystnx_platform::{Cabinet, MenuInput, MenuMode, MenuNav, PanelButton, Platform};
+use polystnx_platform::{
+    Cabinet, MenuInput, MenuMode, MenuNav, PanelButton, Platform, WindowButton,
+};
 
 use crate::psx_gpu::{Font, Gpu, Rgb};
 
@@ -427,7 +429,7 @@ pub fn render_list(
 /// por todo o tubo.
 pub fn present(cab: &mut Cabinet, g: &Gpu) {
     cab.update_live_image(FISH_IMG, g.w as u32, g.h as u32, &g.px);
-    let (bw, bh) = cab.shelf_buffer_size();
+    let (bw, bh) = cab.glass_size();
     cab.frame_idle_2d(BG, |d| d.image_fit(FISH_IMG, 0, 0, bw, bh));
 }
 
@@ -450,7 +452,7 @@ pub fn run(
     plat.prime_menu_edges();
     let started = Instant::now();
     let mut frame: u32 = 0;
-    let (iw, ih) = internal_size(cab.shelf_buffer_size());
+    let (iw, ih) = internal_size(cab.glass_size());
     let mut gpu = Gpu::new(iw, ih);
 
     // 1) Carregamento: o peixe, o nome do jogo e a barra enchendo.
@@ -462,7 +464,7 @@ pub fn run(
         if let Some((x, y)) = m.click {
             let (ox, oy) = cab.window_to_output(x, y);
             cab.try_tv_click(ox, oy);
-            if cab.hit_close_button(ox, oy) {
+            if cab.click_window_button(ox, oy) == Some(WindowButton::Close) {
                 return Ok(FishOutcome::Quit);
             }
             if let Some(out) = console_click(cab, ox, oy) {
@@ -494,18 +496,16 @@ pub fn run(
         if let Some((x, y)) = m.click {
             let (ox, oy) = cab.window_to_output(x, y);
             cab.try_tv_click(ox, oy);
-            if cab.hit_close_button(ox, oy) {
+            if cab.click_window_button(ox, oy) == Some(WindowButton::Close) {
                 return Ok(FishOutcome::Quit);
             }
             if let Some(out) = console_click(cab, ox, oy) {
                 return Ok(out);
             }
-            if cab.hit_minimize_button(ox, oy) {
-                cab.minimize();
-            } else if let Some((sx, sy)) = cab.hit_screen_point(ox, oy) {
+            if let Some((sx, sy)) = cab.hit_screen_point(ox, oy) {
                 log::debug!("cheater fish: clique janela ({x},{y}) → tubo ({sx},{sy})");
                 // Do tubo (pixels de tela) para o quadro interno.
-                let (bw, _) = cab.shelf_buffer_size();
+                let (bw, _) = cab.glass_size();
                 let k = bw as f32 / gpu.w as f32;
                 let (cx, cy) = ((sx as f32 / k) as i32, (sy as f32 / k) as i32);
                 for &(idx, rx, ry, rw, rh) in &layout.rows {
@@ -526,8 +526,10 @@ pub fn run(
                 MenuNav::Home => sel = 0,
                 MenuNav::End => sel = total - 1,
                 MenuNav::Confirm => activate = Some(sel),
-                // B: começa o jogo com o que estiver ligado.
-                MenuNav::Back => return Ok(FishOutcome::Start),
+                // B ou START: começa o jogo com o que estiver ligado.
+                MenuNav::Back | MenuNav::Start => return Ok(FishOutcome::Start),
+                MenuNav::X | MenuNav::Y | MenuNav::Select | MenuNav::TabPrev | MenuNav::TabNext => {
+                }
             }
         }
         if let Some(idx) = activate {

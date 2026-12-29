@@ -5,11 +5,11 @@
 
 use std::path::{Path, PathBuf};
 
-pub use polystnx_ra::hash::normalize_serial;
-use polystnx_ra::hash::psx_serial;
+pub use crate::chd_disc::normalize_serial;
+use crate::chd_disc::psx_serial;
 
 /// Um jogo identificado: o serial canônico do primeiro disco (a identidade
-/// que sustenta estante, playtime, favoritos e RA) e quantos discos são.
+/// que sustenta estante, playtime e favoritos) e quantos discos são.
 #[derive(Debug, Clone)]
 pub struct DiscId {
     /// Serial canônico (`SLUS-00402`) do primeiro disco.
@@ -43,8 +43,19 @@ impl DiscId {
                     discs: discs.len(),
                 })
             }
+            // Um `.poly` começa com o CHD do primeiro disco.
+            crate::poly::EXT => {
+                let discs = crate::Poly::open(path)
+                    .map_err(|e| DiscError::Read(e.to_string()))?
+                    .discs()
+                    .len();
+                Ok(DiscId {
+                    serial: psx_serial(path).map_err(DiscError::Read)?,
+                    discs,
+                })
+            }
             other => Err(DiscError::Read(format!(
-                "extensão .{other} não é disco aceito (.chd/.m3u)"
+                "extensão .{other} não é disco aceito (.poly/.chd/.m3u)"
             ))),
         }
     }

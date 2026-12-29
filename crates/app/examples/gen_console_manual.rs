@@ -8,8 +8,8 @@
 //! Rodar da raiz do repositório:
 //! `cargo run -p polystnx-app --release --example gen_console_manual`
 //! Saída: `crates/app/assets/console-manual-pt.pdf` (embutido no binário).
-//! As capturas se refazem com os exemplos `fish_shot`, `tv_shot`,
-//! `generic_cd_shot` e `polystnx --debug-idle-shot / --debug-settings`.
+//! As capturas se refazem com os exemplos `menu_shots`, `game_shots` e
+//! `fish_shot`.
 
 use std::path::{Path, PathBuf};
 
@@ -449,7 +449,7 @@ fn main() -> anyhow::Result<()> {
         "Cheater Fish - escolha os cheats antes do jogo",
         "Controles",
         "Configurações",
-        "Conquistas e memory cards",
+        "Memory cards",
         "Quando algo não funciona",
     ]);
     p.figura(
@@ -466,7 +466,7 @@ fn main() -> anyhow::Result<()> {
     );
     p.itens(&[
         "bios/ - a BIOS do console (SCPH*.BIN). O app nunca a baixa: você coloca o arquivo aqui.",
-        "roms/ - seus discos: .chd, ou .m3u para jogos de vários discos.",
+        "roms/ - seus jogos: .chd, .m3u (vários discos) ou .poly (o jogo inteiro num arquivo).",
         "core/ - o núcleo PCSX Rearmed, que emula o PlayStation.",
         "memcards/ - os memory cards (.mcr), um arquivo por card.",
         "saves/ e notes/ - estados salvos, tempo de jogo, notas e prints por jogo.",
@@ -475,7 +475,7 @@ fn main() -> anyhow::Result<()> {
     p.subtitulo("Em quatro passos");
     p.itens(&[
         "Na tela inicial, clique em \"Baixar núcleo\". O app confere o arquivo antes de instalar.",
-        "Coloque sua BIOS em bios/. Em Configurações > bios você escolhe qual usar.",
+        "Coloque sua BIOS em bios/. Em Configurações > BIOS você escolhe qual usar.",
         "Coloque seus discos em roms/.",
         "Clique em \"Estante de games\" e escolha um jogo.",
     ]);
@@ -487,20 +487,24 @@ fn main() -> anyhow::Result<()> {
     // 4 - A estante.
     let mut p = Pagina::nova(4, Some("A estante"));
     p.paragrafo(
-        "Cada disco de roms/ vira uma caixa na estante. O app identifica o jogo pelo serial do disco e mostra o nome, o ano e a editora que conhece; instalado o DAT No-Intro (Configurações > sistema), usa o nome oficial.",
+        "Cada disco de roms/ vira uma caixa na estante. O app identifica o jogo pelo serial do disco e mostra o nome, o ano e a editora que conhece; instalado o DAT No-Intro (Configurações > Sistema), usa o nome oficial.",
     );
     p.itens(&[
-        "Clique numa caixa (ou use o d-pad e A) para escolher; o botão de play aparece quando o cursor passa por cima.",
-        "O painel ao lado mostra as informações, as conquistas e a nota do jogo, e deixa marcar favoritos. Os favoritos e os jogos recentes ganham uma faixa acima da grade.",
-        "\"Atualizar\" relê a pasta roms/. \"Histórico\" lista os jogos mais jogados.",
+        "Clique numa caixa para escolher e de novo para jogar. No controle: o d-pad anda, A joga, X marca favorito, Y abre o álbum, SELECT o histórico e START as configurações.",
+        "O painel ao lado mostra as informações e a nota do jogo, e deixa marcar favoritos. Os favoritos ficam numa faixa no alto. O álbum reúne os prints de todos os jogos, e o móvel muda em Configurações > Estante.",
+        "\"Atualizar\" relê a pasta roms/. \"Histórico\" lista os jogos mais jogados. \"Sugestão\", que se liga em Configurações > Estante, sorteia um jogo para hoje.",
     ]);
     p.subtitulo("Arte e CD genérico");
     p.paragrafo(
         "Se você colocar arte em assets/ (cover, disc, backcover, logo, com o mesmo nome do jogo), ela aparece na estante e no painel. Sem arte, o jogo ganha um CD-R de prata numa caixa de CD transparente, com o nome e o ano escritos à caneta - sempre do mesmo jeito para o mesmo jogo.",
     );
+    p.subtitulo("Um arquivo por jogo: .poly");
+    p.paragrafo(
+        "\"Criar .poly\", no painel, junta num arquivo só os discos, a arte, o manual e as infos do jogo. O original não é apagado: vai para backup/roms/, na pasta do app. Saves e notas continuam valendo.",
+    );
     p.figura(
         &shot("estante-cd.png"),
-        "Jogos sem arte: o CD gravado, com o nome à caneta.",
+        "A estante: os jogos com capa e, sem arte, o CD com o nome à caneta.",
         560,
     );
     paginas.push(p.img);
@@ -518,7 +522,7 @@ fn main() -> anyhow::Result<()> {
     ]);
     p.subtitulo("A pausa");
     p.paragrafo(
-        "O livro de pausa abre por Select + Start no controle (ou pelo botão da tela). Nele você salva e carrega estados, tira prints, escreve notas e vê as conquistas. Cada jogo tem as suas 15 páginas de notas e prints; páginas fixadas aparecem no painel.",
+        "O livro de pausa abre por Select + Start no controle (ou pelo botão da tela). Nele você salva e carrega estados, tira prints e escreve notas. Cada jogo tem as suas 15 páginas de notas e prints; as notas e os prints fixados aparecem no painel, com setas para passar de um para o outro.",
     );
     p.paragrafo("Se você minimizar a janela durante o jogo, ele pausa sozinho e espera a volta.");
     paginas.push(p.img);
@@ -526,7 +530,7 @@ fn main() -> anyhow::Result<()> {
     // 6 - A TV.
     let mut p = Pagina::nova(6, Some("A TV"));
     p.paragrafo(
-        "O jogo aparece numa TV de tubo, com a marca PolyStnX embaixo e os botões físicos no queixo: VOL -, VOL +, MENU e POWER. Eles funcionam em qualquer tela, com o mouse ou, na tela inicial, com o controle.",
+        "O jogo aparece numa TV de tubo, com a marca PolyStnX embaixo e os botões físicos na bandeja: VOL -, VOL +, MENU e POWER, com os cabos amarelo, branco e vermelho ligados no AV 1. Eles funcionam em qualquer tela, com o mouse ou, na tela inicial, com o controle.",
     );
     p.itens(&[
         "POWER liga e desliga o tubo. Ao desligar, a imagem é esmagada numa linha clara, a linha vira um ponto e o ponto some devagar, como nas TVs de tubo do fim dos anos 90. Ao ligar, o tubo fica escuro por um instante e a imagem sobe do preto. Desligada, a TV não mostra nem toca nada, mas o jogo segue rodando.",
@@ -534,11 +538,11 @@ fn main() -> anyhow::Result<()> {
         "MENU abre o menu de imagem: BRILHO, CONTRASTE, COR e NITIDEZ. Cada toque em MENU passa para o próximo item; VOL - e VOL + ajustam; depois do último ele fecha.",
     ]);
     p.paragrafo(
-        "O volume e a imagem ficam guardados para a próxima vez. Em Configurações > imagem e som você ajusta os mesmos valores. O 50 é o ponto neutro da imagem.",
+        "O volume e a imagem ficam guardados para a próxima vez. Em Configurações > Imagem e som você ajusta os mesmos valores. O 50 é o ponto neutro da imagem.",
     );
     p.figura(
         &shot("tv-menu.png"),
-        "O menu de imagem e o volume na TV, com os botões do queixo.",
+        "O menu de imagem e o volume na TV, com os botões da bandeja.",
         560,
     );
     paginas.push(p.img);
@@ -560,7 +564,7 @@ fn main() -> anyhow::Result<()> {
     ]);
     p.figura(&shot("peixe-lista.png"), "A lista de cheats do jogo.", 380);
     p.paragrafo(
-        "O Cheater Fish só aparece no primeiro ligar da sessão e nunca com o RetroAchievements em modo hardcore. Dá para desligá-lo em Configurações > jogo.",
+        "O Cheater Fish só aparece no primeiro ligar da sessão. Dá para desligá-lo em Configurações > Jogo.",
     );
     paginas.push(p.img);
 
@@ -571,13 +575,13 @@ fn main() -> anyhow::Result<()> {
     );
     p.itens(&[
         "Menus e estante: o d-pad anda, A confirma, B volta.",
-        "Tela inicial: o d-pad passeia pelos botões do painel, pelas setas de atualização e pelos botões da TV, com um anel lavanda no foco.",
+        "Tela inicial: o d-pad passeia pelos botões do painel e da TV, com um anel no foco. A abre a estante e START abre as configurações.",
         "Dentro do jogo: o jogo é dono de todos os botões. Select + Start abre e fecha a pausa.",
-        "LB/RB trocam de seção nas Configurações.",
-        "Teclado e mouse também funcionam; os atalhos de teclado do jogo se mudam em Configurações > controles.",
+        "LB/RB trocam de seção nas Configurações. Para escrever, aparece um teclado na tela.",
+        "Teclado e mouse também funcionam; os atalhos de teclado do jogo se mudam em Configurações > Controles.",
     ]);
     p.paragrafo(
-        "Em Configurações > controles, escolha a ação e aperte a tecla ou o botão novo para remapear. Trocar um botão que já era de outra ação troca os dois.",
+        "Configurações > Controles mostra o controle desenhado, para o teclado, o controle 1 e o controle 2. Escolha um botão e aperte o novo, ou configure tudo em sequência. Trocar um botão que já era de outra ação troca os dois.",
     );
     p.paragrafo(
         "O botão ANALOG do console liga o modo analógico e a vibração de uma vez, como o do DualShock: o LED vermelho vira verde.",
@@ -587,35 +591,25 @@ fn main() -> anyhow::Result<()> {
     // 9 - Configurações.
     let mut p = Pagina::nova(9, Some("Configurações"));
     p.paragrafo(
-        "As configurações têm sete seções, no painel à direita; o clique troca de seção, ou LB/RB no controle. Tudo é gravado na hora, não há botão de aplicar.",
+        "As configurações têm seis seções, no painel à direita; o clique troca de seção, ou LB/RB no controle. Tudo é gravado na hora, não há botão de aplicar.",
     );
     p.itens(&[
-        "controles - remapear teclado e botões do controle.",
-        "jogo - liga e desliga o Cheater Fish.",
-        "imagem e som - tela cheia, silenciar o jogo, volume e imagem da TV.",
-        "estante - renomear os discos para o padrão No-Intro.",
-        "conquistas - conta do RetroAchievements.",
-        "sistema - baixar e atualizar o núcleo, checar atualizações do app ao abrir.",
-        "bios - a BIOS usada (uma linha por arquivo de bios/).",
+        "Controles - o mapa do teclado e dos dois controles, com teste ao vivo.",
+        "Jogo - liga e desliga o Cheater Fish.",
+        "Imagem e som - tela cheia, silenciar o jogo, volume e imagem da TV, som pelo alto-falante da TV, chiado do flyback e burn-in.",
+        "Estante - tema do móvel (madeira, metal, rack de som, quarto anos 90 ou fliperama), a sugestão da noite e renomear os discos para o padrão No-Intro.",
+        "Sistema - baixar e atualizar o núcleo, checar atualizações do app ao abrir, idioma (português ou inglês).",
+        "BIOS - a BIOS usada (uma linha por arquivo de bios/).",
     ]);
     p.figura(
         &shot("config-imagem.png"),
-        "Configurações > imagem e som.",
+        "Configurações > Imagem e som.",
         520,
     );
     paginas.push(p.img);
 
-    // 10 - Conquistas e cards.
-    let mut p = Pagina::nova(10, Some("Conquistas e memory cards"));
-    p.subtitulo("RetroAchievements");
-    p.paragrafo(
-        "Em Configurações > conquistas, informe seu usuário e a chave da web API do retroachievements.org e conecte a conta com a senha (ela só serve para conectar e não fica guardada). Com a conta conectada, o app identifica o jogo, mostra o progresso na estante e avisa cada conquista no queixo da TV.",
-    );
-    p.itens(&[
-        "O modo hardcore bloqueia cheats e o Cheater Fish enquanto você ganha conquistas.",
-        "Se a rede cair, as conquistas ficam numa fila e são reenviadas no próximo login.",
-    ]);
-    p.subtitulo("Memory cards");
+    // 10 - Memory cards.
+    let mut p = Pagina::nova(10, Some("Memory cards"));
     p.paragrafo(
         "Um card é um arquivo .mcr de 128 KB em memcards/. O app nunca grava por cima de um card que não conseguiu ler, e renomear um card nunca apaga outro. Faça cópia dos seus .mcr: é onde moram os seus saves.",
     );
@@ -624,7 +618,7 @@ fn main() -> anyhow::Result<()> {
     // 11 - Quando algo não funciona.
     let mut p = Pagina::nova(11, Some("Quando algo não funciona"));
     p.itens(&[
-        "\"Para jogar é necessário baixar o núcleo\" - clique em \"Baixar núcleo\" na tela inicial ou em Configurações > sistema.",
+        "\"Para jogar é necessário baixar o núcleo\" - clique em \"Baixar núcleo\" na tela inicial ou em Configurações > Sistema.",
         "O jogo não abre - confira se o disco ainda está em roms/ com o mesmo nome (use \"Atualizar\" na estante se você o moveu) e se há uma BIOS em bios/.",
         "Sem som - veja o volume da TV (VOL +), se a TV está ligada e se \"Silenciar o jogo\" está desligado.",
         "A imagem está escura ou lavada - o menu de imagem (MENU) tem brilho, contraste, cor e nitidez; 50 é o neutro.",

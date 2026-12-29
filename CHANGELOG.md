@@ -4,6 +4,81 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/);
 versionamento por [SemVer 2.0.0](https://semver.org/lang/pt-BR/). O workspace
 inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
 
+## [Não lançado]
+
+A sala inteira redesenhada, no estilo do SixteeN, e o fim do
+RetroAchievements.
+
+### Mudado
+- **Tudo dentro da TV**: a estante, as configurações, o caderno, os memory
+  cards, o histórico e os avisos agora abrem no tubo, com a mesma curva da
+  imagem do jogo. O vidro tem o mesmo tamanho em todas as telas.
+- **TV nova**: moldura escura com alto-falantes, logo pequena à esquerda e uma bandeja
+  com o AV 1, volume, menu e power. Os plugues amarelo, branco e vermelho
+  entram de frente nas tomadas, com os cabos pretos caindo até o pé da TV.
+- **Imagem maior**: a faixa de botões da TV e as molduras encolheram, e a tela
+  do jogo cresceu 6% em 1280×800 e 8% em 1920×1080 (na largura e na altura).
+- **Painel novo à direita**: comandos do jogo, notas fixadas, relógio da
+  sessão e o console, com o corpo de plástico claro (leitor, RESET, POWER,
+  OPEN, controle e memory card). A tampa do CD não tem mais o logo. Em 1080p
+  os comandos ficam em duas linhas de dois.
+- **Nota e duração na estante**: IGDB e HowLongToBeat em dois blocos lado a
+  lado, com os logos, como no SixteeN.
+- **Notas e prints fixados**: dá para fixar vários e passar de um para o
+  outro com as setas do painel. Os prints aparecem inteiros, sem corte.
+- **Estante no padrão do SixteeN**: os favoritos numa faixa no alto e todos os
+  jogos num móvel de três prateleiras, com quatro jogos em cada. No controle, X
+  marca favorito, Y abre o álbum, SELECT o histórico e START as configurações; L1/R1 mudam de página,
+  L2/R2 trocam a aba do painel, e o direcional chega ao cabeçalho e ao painel.
+- **Configurações, caderno e diálogos** com as medidas, os botões e a legenda
+  do SixteeN. O caderno abre sobre o jogo escurecido.
+- **Memory cards**: a tela mostra os 15 blocos de cada card e os saves que
+  estão neles.
+- Textos com as fontes Inter e VT323, nítidos em telas Retina e em 1080p.
+- Botões redondos e cantos com a borda suave em toda a volta, sem degraus.
+- Manual do console refeito com as telas novas.
+
+### Adicionado
+- **Álbum de prints**: as capturas de todos os jogos numa tela só, com filtro
+  por jogo e a foto grande.
+- **Temas da estante**: móvel de madeira, expositor de metal, rack de som,
+  quarto anos 90 e fliperama (`shelf_theme` no cfg).
+- **Um arquivo por jogo (`.poly`)**: os discos, a capa, o disco, o logo, a
+  contracapa, o manual e as infos num arquivo só. O botão "Criar .poly" do
+  painel da estante monta e confere o arquivo; os discos soltos vão para
+  `backup/roms/`, sem apagar nada. Saves, notas e tempo de jogo continuam
+  valendo. O jogo abre direto do arquivo, sem extrair (só os discos 2 em
+  diante vão para `cache/discos/`).
+- **Sugestão da noite**: um botão no alto da estante sorteia um jogo, com
+  preferência pelos nunca jogados e pelos parados há mais tempo. Liga em
+  Configurações > Estante (`night_pick`).
+- **Tela de controles**: o controle do PlayStation desenhado na TV, com a tecla
+  ou o botão de cada comando. Configura tudo em sequência, testa ao vivo e
+  volta ao padrão. L2 e R2 agora podem ser os gatilhos do controle.
+- **Dois jogadores**: o segundo controle volta a jogar, na entrada 2, com o
+  próprio mapa de botões (`[gamepad2]`).
+- **Teclado na tela**: quem está no controle escreve na busca, no caderno, no
+  nome dos prints e no nome dos memory cards.
+- **Som de TV antiga**: o jogo pode sair pelo alto-falante da TV, em mono; o
+  chiado do flyback e o burn-in do tubo são opcionais; e o vidro estala quando
+  a TV esquenta e esfria.
+- **Inglês**: Configurações > Sistema > Idioma (`lang`). O português continua
+  de fábrica. O manual do console segue só em português.
+- Comando `poly`: `criar`, `listar`, `conferir`, `por`, `tirar` e `extrair`.
+
+### Removido
+- A faixa "jogados recentemente" da estante.
+- **RetroAchievements**: a seção "conquistas" das configurações, o selo e o
+  aviso na TV, o som, o botão e o progresso na estante e no painel. Save
+  states e cheats não têm mais bloqueio de hardcore. As chaves `ra_*` de um
+  cfg antigo são ignoradas, e a pasta `retroachievements/` pode ser apagada.
+
+### Corrigido
+- **O PCSX Rearmed não pede mais atualização para sempre**: o aviso comparava
+  o núcleo com o último commit do projeto original, que o download do app (um
+  build fixo e conferido) nunca alcança. Agora só acende quando o núcleo
+  instalado não é o build desta versão do app.
+
 ## [1.4.1-beta] - 2026-11-11
 
 Retoques do console e do Cheater Fish, filtro AV e o ANALOG de verdade.

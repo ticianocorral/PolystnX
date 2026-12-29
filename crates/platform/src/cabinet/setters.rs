@@ -32,24 +32,13 @@ impl Cabinet {
         }
     }
 
-    /// MOCK (design preview for the achievements notification — see
-    /// `demo_osd`): shows a line block in the chin's right side; an empty
-    /// slice clears it.
-    /// Arm/disarm the persistent RetroAchievements chin badge — the runner
-    /// calls it with the live session's mode on cart insert and with `None`
-    /// when the cartridge leaves (or the account is off). No visual effect
-    /// while the OSD queue has a live notification: that draws first.
-    pub fn set_ra_status(&mut self, status: Option<RaStatus>) {
-        self.ra_status = status;
-    }
-
-    pub fn push_osd(&mut self, lines: &[&str], badge: Option<u64>, ttl: Duration) {
+    /// Enfileira um aviso curto no queixo.
+    pub fn push_osd(&mut self, lines: &[&str], ttl: Duration) {
         if lines.is_empty() {
             return;
         }
         self.osd_queue.push_back(OsdEntry {
             lines: lines.iter().map(|l| l.to_string()).collect(),
-            badge,
             until: Instant::now() + ttl,
         });
     }
@@ -105,7 +94,7 @@ impl Cabinet {
     /// `hit_panel_button`/`hit_screen_point`.
     pub fn window_to_output(&self, x: i32, y: i32) -> (i32, i32) {
         let (ww, wh) = self.canvas.window().size();
-        let (ow, oh) = self.canvas.output_size().unwrap_or((ww, wh));
+        let (ow, oh) = logical_output(&self.canvas).unwrap_or((ww, wh));
         let sx = ow as f32 / ww.max(1) as f32;
         let sy = oh as f32 / wh.max(1) as f32;
         let (ox, oy) = ((x as f32 * sx) as i32, (y as f32 * sy) as i32);
@@ -140,6 +129,17 @@ impl Cabinet {
         self.perf_ram_mb = ram_mb.map(|m| m.round() as u32);
     }
 
+    /// O tamanho lógico do canvas (ver [`logical_output`]), acertando antes
+    /// a escala do renderer com a densidade atual da tela — a janela pode
+    /// ter mudado de monitor.
+    pub(super) fn out_size_or(&mut self, fallback: (u32, u32)) -> (u32, u32) {
+        let k = pixel_scale(&self.canvas);
+        if self.canvas.scale().0 != k {
+            let _ = self.canvas.set_scale(k, k);
+        }
+        logical_output(&self.canvas).unwrap_or(fallback)
+    }
+
     /// Like [`Cabinet::window_to_output`], but in the 2D screen buffer's own
     /// coordinate space (what `frame_2d`'s `draw` closure paints in — the
     /// screen is inset by the bezel inside the cabinet canvas). A screen
@@ -150,29 +150,30 @@ impl Cabinet {
         (ox - self.screen.x(), oy - self.screen.y())
     }
 
-    /// Show/hide the top-left "fechar app" button (plan revision) — call
-    /// once on entering a screen that should offer it (idle/shelf/settings/
-    /// history), and with `false` on entering one that shouldn't
-    /// (gameplay) — the flag has no default that fits every screen, so it's
-    /// never implicitly reset between them.
-    pub fn set_close_button(&mut self, _show: bool) {
-        // The fechar/minimizar pair is drawn on every screen now (plan
-        // revision); kept as a no-op so existing callers keep compiling.
+    /// O botão da janela (fechar, minimizar, maximizar) sob um ponto já
+    /// passado por `window_to_output`.
+    pub fn hit_window_button(&self, x: i32, y: i32) -> Option<WindowButton> {
+        let b = &self.window_buttons;
+        [
+            (b.close, WindowButton::Close),
+            (b.minimize, WindowButton::Minimize),
+            (b.maximize, WindowButton::Maximize),
+        ]
+        .into_iter()
+        .find(|(r, _)| r.contains_point((x, y)))
+        .map(|(_, w)| w)
     }
 
-    /// Whether an output-space point lands on the close button drawn last
-    /// frame — always `false` while `set_close_button(false)` is in effect,
-    /// even if a stale rect from an earlier screen is still sitting in
-    /// `close_button`. Coordinates from a click go through
-    /// `window_to_output` first.
-    pub fn hit_close_button(&self, out_x: i32, out_y: i32) -> bool {
-        self.close_button.contains_point((out_x, out_y))
-    }
-
-    /// Whether a click (already mapped by `window_to_output`) landed on the
-    /// top-left minimize button. Screens call `minimize()` when this hits.
-    pub fn hit_minimize_button(&self, out_x: i32, out_y: i32) -> bool {
-        self.minimize_button.contains_point((out_x, out_y))
+    /// Trata o clique nos botões da janela: minimizar e maximizar agem aqui
+    /// mesmo; `Some(Close)` diz que quem chamou deve fechar o app.
+    pub fn click_window_button(&mut self, x: i32, y: i32) -> Option<WindowButton> {
+        let hit = self.hit_window_button(x, y)?;
+        match hit {
+            WindowButton::Close => {}
+            WindowButton::Minimize => self.minimize(),
+            WindowButton::Maximize => self.toggle_fullscreen(),
+        }
+        Some(hit)
     }
 
     /// Iconify the window (plan revision: "botão de minimizar ao lado de
@@ -209,13 +210,16 @@ impl Cabinet {
             .map(|(b, _)| *b)
     }
 
-    /// Same as `hit_panel_button`, for the pause book's own buttons — a
-    /// separate list since the pause screen replaces the whole window
-    /// instead of sharing it with the side panel (see `pause_buttons`).
+    /// O botão do caderno sob um clique.
     pub fn hit_pause_button(&self, out_x: i32, out_y: i32) -> Option<PanelButton> {
-        self.pause_buttons
-            .iter()
-            .find(|(_, r)| r.contains_point((out_x, out_y)))
+        let hit = |r: &Rect| r.contains_point((out_x, out_y));
+        self.pause_buttons.iter().find(|(_, r)| hit(r)).map(|b| b.0)
+    }
+
+    fn hit_glass(&self, list: &[(PanelButton, Rect)], x: i32, y: i32) -> Option<PanelButton> {
+        let at = self.hit_screen_point(x, y)?;
+        list.iter()
+            .find(|(_, r)| r.contains_point(at))
             .map(|(b, _)| *b)
     }
 
@@ -226,6 +230,14 @@ impl Cabinet {
             .iter()
             .find(|(_, r)| r.contains_point((out_x, out_y)))
             .map(|(b, _)| *b)
+    }
+
+    /// Os botões do painel da estante como estão na tela, de cima para baixo
+    /// e da esquerda para a direita — a ordem em que o controle anda.
+    pub fn shelf_button_list(&self) -> Vec<ShelfButton> {
+        let mut list = self.shelf_buttons.clone();
+        list.sort_by_key(|(_, r)| (r.y(), r.x()));
+        list.into_iter().map(|(b, _)| b).collect()
     }
 
     /// Show the shelf's flat side panel content for whatever game is
@@ -327,9 +339,11 @@ impl Cabinet {
 
             analog1: false,
             cheats: Vec::new(),
-            note_count: 0,
             has_note_thumb: false,
+            note_caption: String::new(),
             text_note: None,
+            note_thumb_pos: (1, 1),
+            text_note_pos: (1, 1),
             // Seated in the slot until `runner`'s insert animation says
             // otherwise (it runs right after this).
             cartridge_motion: None,
@@ -415,12 +429,6 @@ impl Cabinet {
         }
     }
 
-    /// The console tag wordmark printed on the slot's loading base (plan
-    /// revision: "imagem console-tag... na base do cartucho, alinhado a
-    /// esquerda") — `assets/console-tag.png`, loaded once by the app and
-    /// drawn by `draw_slot_furniture` on every screen that shows the slot.
-    /// `None` removes a previously loaded tag (file gone), leaving the bare
-    /// groove line.
     /// A imagem do leitor de CD (foto real, mascarada em círculo) — o
     /// placeholder que fica sob o disco girando. Sempre presente.
     pub fn set_cd_reader(&mut self, img: Option<(u32, u32, &[u8])>) {
@@ -455,41 +463,27 @@ impl Cabinet {
         }
     }
 
-    pub fn set_slot_tag(&mut self, tag: Option<(u32, u32, &[u8])>) {
-        match tag {
-            Some((w, h, rgba)) => self.set_image(SLOT_TAG_IMG, w, h, rgba),
-            None => {
-                self.images.remove(&SLOT_TAG_IMG);
-            }
-        }
-    }
-
-    /// Update the panel's notebook block (plan §3.4, item 5): `count` of the
-    /// 15 print slots that are pinned (plan revision — used to be however
-    /// many were filled, shown regardless of pin; now the panel only
-    /// features what the player deliberately pinned), `thumb` a pinned
-    /// slot's image (width, height, RGBA) if there's one to show, `text` a
-    /// pinned text-note slot's content if there's one of those to show —
-    /// independent of the photo side, so either, both, or neither can be
-    /// present at once. Call once at game start and again after every
-    /// capture, write, or pin toggle (either kind). A no-op before
-    /// `set_panel`.
+    /// O que está fixado no painel: o print (largura, altura, RGBA) com o
+    /// nome dele e a anotação à mostra, cada um com a posição dele entre os fixados (a
+    /// partir de 1) e o total — com mais de um, o papel ganha as setas.
+    /// Chamar ao abrir o jogo e a cada mudança. Sem painel, não faz nada.
     pub fn set_notes(
         &mut self,
-        count: usize,
         thumb: Option<(u32, u32, &[u8])>,
+        caption: &str,
         text: Option<&str>,
+        thumb_pos: (usize, usize),
+        text_pos: (usize, usize),
     ) {
-        let has_thumb = if let Some((w, h, rgba)) = thumb {
+        if let Some((w, h, rgba)) = thumb {
             self.set_image(PANEL_NOTE_IMG, w, h, rgba);
-            true
-        } else {
-            false
-        };
+        }
         if let Some(panel) = &mut self.panel {
-            panel.note_count = count;
-            panel.has_note_thumb = has_thumb;
+            panel.has_note_thumb = thumb.is_some();
+            panel.note_caption = caption.to_string();
             panel.text_note = text.map(str::to_string);
+            panel.note_thumb_pos = thumb_pos;
+            panel.text_note_pos = text_pos;
         }
     }
 
@@ -586,20 +580,14 @@ impl Cabinet {
         }
     }
 
-    /// Open (or replace) a save/load-state, print slot or card picker
-    /// (plan revision): `title` names the dialog, `rows` is one `(label,
-    /// enabled)` pair per slot in order — a disabled row (e.g. "Carregar"
-    /// on an empty slot, or a pinned print slot) still shows, just dimmed
-    /// and unclickable. Scroll position, `searchable`, and any active
-    /// search filter all carry over from whatever modal was already open
-    /// (Cheats calls this again after every toggle, to redraw its
-    /// checkmarks, without wanting the view to jump back to the top or
-    /// forget the filter) — only a genuinely fresh open (no modal was
-    /// showing) starts scrolled to the top with no filter and not
-    /// searchable; call `set_modal_searchable` right after opening one that
-    /// should be.
+    /// Abre (ou atualiza) um diálogo de escolha: `rows` é `(rótulo, ativa)`
+    /// por slot, em ordem. A rolagem e o destaque continuam onde estavam se
+    /// o diálogo já estava aberto.
     pub fn set_modal(&mut self, title: &str, rows: &[(String, bool)]) {
-        let scroll = self.modal.as_ref().map_or(0, |m| m.scroll);
+        let (scroll, cursor) = self
+            .modal
+            .as_ref()
+            .map_or((0, None), |m| (m.scroll, m.cursor));
         self.modal = Some(ModalInfo {
             title: title.to_string(),
             rows: rows
@@ -607,51 +595,62 @@ impl Cabinet {
                 .map(|(label, enabled)| ModalRow {
                     label: label.clone(),
                     enabled: *enabled,
-                    icon: None,
                 })
                 .collect(),
             scroll,
-            draft: None,
-            draft_limit: 0,
-            draft_heading: String::new(),
+            cursor,
+            ..ModalInfo::default()
         });
     }
 
-    /// Como [`Cabinet::set_modal`], com um ícone 16×16 RGBA por linha — os
-    /// memory cards listam os saves com o ícone do jogo gravado no bloco.
-    /// Linhas com `None` saem sem ícone, como no modal de texto puro.
-    #[allow(clippy::type_complexity)]
-    pub fn set_modal_with_icons(
-        &mut self,
-        title: &str,
-        rows: &[(String, bool, Option<(u32, u32, Vec<u8>)>)],
-    ) {
-        let scroll = 0;
-        let built: Vec<ModalRow> = rows
-            .iter()
-            .map(|(label, enabled, icon)| ModalRow {
-                label: label.clone(),
-                enabled: *enabled,
-                icon: icon.as_ref().and_then(|(w, h, rgba)| {
-                    let mut tex = self
-                        .canvas
-                        .create_texture_static(SdlFormat::RGBA32, *w, *h)
-                        .ok()?;
-                    tex.update(None, rgba, (*w * 4) as usize).ok()?;
-                    tex.set_blend_mode(BlendMode::Blend);
-                    tex.set_scale_mode(SdlScaleMode::Nearest);
-                    Some(tex)
-                }),
-            })
-            .collect();
+    /// Abre (ou atualiza) a tela dos memory cards.
+    pub fn set_cards(&mut self, view: CardsView) {
+        if let Some(card) = view.cards.get(view.selected) {
+            for (i, save) in card.saves.iter().take(15).enumerate() {
+                if let Some(rgba) = &save.icon {
+                    let id = CARD_ICON_IMG - i as u64;
+                    self.set_image(id, 16, 16, rgba);
+                    if let Some(img) = self.images.get_mut(&id) {
+                        // Pixel art: ampliada sem borrar.
+                        img.tex.set_scale_mode(SdlScaleMode::Nearest);
+                    }
+                }
+            }
+        }
         self.modal = Some(ModalInfo {
-            title: title.to_string(),
-            rows: built,
-            scroll,
-            draft: None,
-            draft_limit: 0,
-            draft_heading: String::new(),
+            cards: Some(view),
+            ..ModalInfo::default()
         });
+    }
+
+    /// Move o destaque do controle nas linhas do diálogo (`dx` troca de
+    /// coluna, `dy` anda na coluna), pulando as apagadas.
+    pub fn move_modal_cursor(&mut self, dx: i32, dy: i32) {
+        let Some(m) = &mut self.modal else { return };
+        let n = m.rows.len();
+        if n == 0 {
+            return;
+        }
+        let per_col = n.div_ceil(modal::modal_cols(n)) as i32;
+        let step = dy + dx * per_col;
+        let Some(cur) = m.cursor else {
+            // O primeiro toque só acende a primeira linha que age.
+            m.cursor = m.rows.iter().position(|r| r.enabled);
+            return;
+        };
+        let mut at = cur as i32 + step;
+        while (0..n as i32).contains(&at) {
+            if m.rows[at as usize].enabled {
+                m.cursor = Some(at as usize);
+                return;
+            }
+            at += step;
+        }
+    }
+
+    /// A linha em destaque pelo controle, se ele já mexeu no diálogo.
+    pub fn modal_cursor(&self) -> Option<usize> {
+        self.modal.as_ref()?.cursor
     }
 
     /// Scroll the modal's row grid by `delta` visual rows (negative = up) —
@@ -683,13 +682,12 @@ impl Cabinet {
         self.modal = None;
     }
 
-    /// Same as `hit_panel_button`, for the modal dialog's own buttons — a
-    /// separate list since the modal replaces the whole window instead of
-    /// sharing it with the side panel (see `modal_buttons`).
+    /// O botão do diálogo sob um clique (ver [`Cabinet::hit_pause_button`]).
     pub fn hit_modal_button(&self, out_x: i32, out_y: i32) -> Option<PanelButton> {
-        self.modal_buttons
-            .iter()
-            .find(|(_, r)| r.contains_point((out_x, out_y)))
-            .map(|(b, _)| *b)
+        if self.modal_curved {
+            return self.hit_glass(&self.modal_buttons, out_x, out_y);
+        }
+        let hit = |r: &Rect| r.contains_point((out_x, out_y));
+        self.modal_buttons.iter().find(|(_, r)| hit(r)).map(|b| b.0)
     }
 }

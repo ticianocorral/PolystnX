@@ -40,9 +40,14 @@ pub enum ManualEv {
     },
 }
 
+/// O PDF em `path`, solto ou de dentro de um `.poly`.
+fn open_pdf(path: &Path) -> Result<PdfDocument> {
+    PdfDocument::load_mem(&crate::poly::read(path)?).map_err(|e| anyhow!("pdf: {e}"))
+}
+
 /// Quantas páginas o PDF em `path` tem.
 pub fn page_count(path: &Path) -> Result<usize> {
-    let doc = PdfDocument::load(path).map_err(|e| anyhow!("pdf: {e}"))?;
+    let doc = open_pdf(path)?;
     Ok(doc.get_pages().len())
 }
 
@@ -50,7 +55,7 @@ pub fn page_count(path: &Path) -> Result<usize> {
 /// `None` = página sem imagem embutida (ou ilegível) — o leitor trata como
 /// "página não disponível", não como erro.
 pub fn render_page(path: &Path, page: usize, max: u32) -> Result<Option<PageImage>> {
-    let doc = PdfDocument::load(path).map_err(|e| anyhow!("pdf: {e}"))?;
+    let doc = open_pdf(path)?;
     let pages = doc.get_pages();
     let Some((&num, &page_id)) = pages.iter().nth(page.saturating_sub(1)) else {
         return Ok(None);

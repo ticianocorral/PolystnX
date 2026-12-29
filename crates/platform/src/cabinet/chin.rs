@@ -1,23 +1,10 @@
-//! Gabinete: chin (extraído de `cabinet.rs`, sem mudança de comportamento).
+//! O queixo da TV: a marca, os avisos curtos e a caixa de controles com a
+//! entrada AV 1 (os três plugues ligados), o volume, o menu e o liga.
 
+use super::kit::*;
+use super::ui_font::Ui;
 use super::*;
-
-/// The badge's two rows and their colors — pure so the tests can pin the
-/// contract: "RA ATIVADO" always in the OSD green, the mode in amber when
-/// hardcore and in the nameplate grey when softcore.
-pub(super) fn ra_badge_rows(hardcore: bool) -> [(&'static str, (u8, u8, u8)); 2] {
-    [
-        ("RA ATIVADO", OSD_GREEN),
-        (
-            if hardcore { "HARDCORE" } else { "SOFTCORE" },
-            if hardcore {
-                (240, 180, 60)
-            } else {
-                (235, 235, 225)
-            },
-        ),
-    ]
-}
+use crate::tr;
 
 /// Quanto tempo o aviso de abertura degradado segura o chin (a consequência
 /// merece ser lida com calma).
@@ -32,12 +19,18 @@ pub(super) struct ChinNotice {
 }
 
 /// As linhas do aviso degradado — pura para o teste fixar o contrato: o
-/// título no âmbar de aviso (o mesmo do hardcore do RA), a consequência no
+/// título no âmbar de aviso, a consequência no
 /// cinza claro do chin. Degradado, não morto.
 pub(super) fn sw_notice_rows() -> [(&'static str, (u8, u8, u8)); 2] {
     [
-        ("SEM ACELERAÇÃO DE GPU", (240, 180, 60)),
-        ("DESEMPENHO REDUZIDO", LIGHT_GREY_ROW),
+        (
+            tr!("NO GPU ACCELERATION", "SEM ACELERAÇÃO DE GPU"),
+            (240, 180, 60),
+        ),
+        (
+            tr!("REDUCED PERFORMANCE", "DESEMPENHO REDUZIDO"),
+            LIGHT_GREY_ROW,
+        ),
     ]
 }
 
@@ -50,67 +43,6 @@ pub(super) fn sw_boot_notice() -> ChinNotice {
             .map(|(l, c)| (l.to_string(), *c))
             .collect(),
         until: Instant::now() + SW_NOTICE_TTL,
-    }
-}
-
-/// O aviso residente do chin (abertura) — linhas alinhadas à direita com a
-/// sombra de 2px de todo vidro, truncando contra o nameplate como os demais
-/// blocos do chin.
-pub(super) fn draw_chin_notice(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    screen: Rect,
-    out_h: u32,
-    nameplate: &str,
-    notice: &ChinNotice,
-) {
-    const MARGIN: i32 = 24;
-    let chin_top = screen.bottom();
-    let chin_h = out_h as i32 - chin_top;
-    if chin_h < 24 || notice.lines.is_empty() {
-        return;
-    }
-    let cell = GLYPH_W as i32;
-    let row = GLYPH_H as i32;
-    let gap = 4i32;
-    // Mesmo limite esquerdo dos outros blocos: a linha mais larga do
-    // nameplate.
-    let nameplate_w = nameplate
-        .lines()
-        .map(|l| l.chars().count() as i32 * cell)
-        .max()
-        .unwrap_or(0);
-    let right = chin_right(screen, out_h, MARGIN);
-    let left_limit = screen.left() + nameplate_w + MARGIN * 2;
-    let max_cols = ((right - left_limit).max(cell) / cell) as usize;
-    let shown: Vec<(String, (u8, u8, u8))> = notice
-        .lines
-        .iter()
-        .map(|(l, c)| (truncate_to_cols(l, max_cols), *c))
-        .collect();
-    let block_h = shown.len() as i32 * row + (shown.len() as i32 - 1) * gap;
-    let mut y = chin_top + (chin_h - block_h) / 2;
-    for (line, color) in &shown {
-        let x = right - line.chars().count() as i32 * cell;
-        draw_text_absolute(
-            canvas,
-            font,
-            x + 2,
-            y + 2,
-            TextStyle::new(1.0, (12, 14, 12)),
-            line,
-            usize::MAX,
-        );
-        draw_text_absolute(
-            canvas,
-            font,
-            x,
-            y,
-            TextStyle::new(1.0, *color),
-            line,
-            usize::MAX,
-        );
-        y += row + gap;
     }
 }
 
@@ -128,357 +60,206 @@ pub(super) fn perf_line(fps: u32, cpu: Option<u32>, ram_mb: Option<u32>) -> Stri
     parts.join("  ")
 }
 
-/// O painel de desempenho do modo dev — NA MOLDURA da TV, na faixa acima da
-/// tela (o "queixo de cima"): centralizado sobre a TV, fundo escuro
-/// translúcido para ler sobre a carcaça. `center` é o rect da tela (para o
-/// x); `band` é a faixa da moldura (topo, altura) onde a linha assenta.
-pub(super) fn draw_perf_overlay(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    center: Rect,
-    band: (i32, i32),
-    line: &str,
-) {
-    const PAD_X: i32 = 10;
-    const PAD_Y: i32 = 6;
-    if line.is_empty() {
-        return;
-    }
-    let cell = GLYPH_W as i32;
-    let row = GLYPH_H as i32;
-    let text_w = line.chars().count() as i32 * cell;
-    let x = center.left() + (center.width() as i32 - text_w) / 2;
-    let (band_top, band_h) = band;
-    let y = band_top + ((band_h - row) / 2).max(2);
-    fill_rect_rgba(
-        canvas,
-        (0, 0, 0, 150),
-        Rect::new(
-            x - PAD_X,
-            y - PAD_Y,
-            (text_w + PAD_X * 2) as u32,
-            (row + PAD_Y * 2) as u32,
-        ),
-    );
-    draw_text_absolute(
-        canvas,
-        font,
-        x,
-        y,
-        TextStyle::new(1.0, LIGHT_GREY_ROW),
-        line,
-        usize::MAX,
-    );
+/// O painel de desempenho do modo dev, na faixa da moldura acima do vidro,
+/// centrado nele.
+pub(super) fn draw_perf_overlay(p: &mut Pen, band_h: f32, line: &str) {
+    let st = Ui::new(13.0, LIGHT_GREY_ROW);
+    let w = p.measure(st, line) + 24.0;
+    let b = (423.0 - w / 2.0, -band_h / 2.0 - 12.0, w, 24.0);
+    p.rra(b, 12.0, (0, 0, 0), 150);
+    p.center(423.0, -band_h / 2.0, st, line);
 }
 
-/// The persistent RetroAchievements badge — the same chin corner as the
-/// unlock block, shown whenever that block isn't on screen: the RA logo
-/// (the registered favicon; falls back to the pixel gamepad tile) left of
-/// two rows, "RA ATIVADO" in the OSD green and the mode below (amber for
-/// hardcore, the nameplate grey for softcore). Same 2px dark shadow as
-/// everything else on the glass.
-pub(super) fn draw_chin_ra(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    images: &HashMap<u64, ImgTex>,
-    screen: Rect,
-    out_h: u32,
-    nameplate: &str,
-    hardcore: bool,
-) {
-    const MARGIN: i32 = 24;
-    const TILE: i32 = 56;
-    const TILE_BG: (u8, u8, u8) = (18, 22, 52);
-    const TILE_EDGE: (u8, u8, u8) = (240, 180, 60);
-    const GOLD: (u8, u8, u8) = (240, 190, 70);
-    let chin_top = screen.bottom();
-    let chin_h = out_h as i32 - chin_top;
-    if chin_h < 24 {
-        return;
-    }
-    let cell = GLYPH_W as i32;
-    let row = GLYPH_H as i32;
-    let gap = 4i32;
-    let rows = ra_badge_rows(hardcore);
-    // Same left limit as the unlock block: the nameplate's widest line.
-    let nameplate_w = nameplate
-        .lines()
-        .map(|l| l.chars().count() as i32 * cell)
-        .max()
-        .unwrap_or(0);
-    let right = chin_right(screen, out_h, MARGIN);
-    let left_limit = screen.left() + nameplate_w + MARGIN * 2 + TILE + gap;
-    let max_cols = ((right - left_limit).max(cell) / cell) as usize;
-    let shown: Vec<(String, (u8, u8, u8))> = rows
-        .iter()
-        .map(|(l, c)| (truncate_to_cols(l, max_cols), *c))
-        .collect();
-    let block_h = 2 * row + gap;
-    let text_w = shown
-        .iter()
-        .map(|(l, _)| l.chars().count() as i32 * cell)
-        .max()
-        .unwrap_or(0);
-    let mut y = chin_top + (chin_h - block_h) / 2;
-    let tile_x = right - text_w - gap - TILE;
-    let tile_y = chin_top + (chin_h - TILE) / 2;
+/// Altura da caixa de controles e a largura de cada item dela.
+const BOX_H: f32 = 46.0;
+const ITEMS: [f32; 4] = [98.0, 60.0, 42.0, 40.0];
+const ITEM_GAP: f32 = 18.0;
+/// A distância entre as tomadas do AV 1.
+const JACK_STEP: f32 = 24.0;
 
-    // The mark: the official RA favicon (registered by the app) when it's
-    // there; the pixel gamepad tile is the fallback so the badge never
-    // depends on the image having been registered.
-    if images.contains_key(&RA_LOGO_IMG) {
-        draw_image_absolute(
-            canvas,
-            images,
-            RA_LOGO_IMG,
-            tile_x,
-            tile_y,
-            TILE as u32,
-            TILE as u32,
-        );
-    } else {
-        canvas.set_draw_color(Color::RGB(TILE_EDGE.0, TILE_EDGE.1, TILE_EDGE.2));
-        let _ = canvas.fill_rect(Rect::new(tile_x, tile_y, TILE as u32, TILE as u32));
-        canvas.set_draw_color(Color::RGB(TILE_BG.0, TILE_BG.1, TILE_BG.2));
-        let _ = canvas.fill_rect(Rect::new(
-            tile_x + 2,
-            tile_y + 2,
-            (TILE - 4) as u32,
-            (TILE - 4) as u32,
-        ));
-        const PAD: [&str; 7] = [
-            "..............",
-            "##############",
-            "#..#......o.o#",
-            "#.###........#",
-            "#..#.........#",
-            "##############",
-            "..............",
-        ];
-        let s = 3;
-        let px = tile_x + (TILE - 14 * s) / 2;
-        let py = tile_y + (TILE - 7 * s) / 2;
-        canvas.set_draw_color(Color::RGB(GOLD.0, GOLD.1, GOLD.2));
-        for (gy, line) in PAD.iter().enumerate() {
-            for (gx, ch) in line.chars().enumerate() {
-                if ch == '.' {
-                    continue;
-                }
-                let _ = canvas.fill_rect(Rect::new(
-                    px + gx as i32 * s,
-                    py + gy as i32 * s,
-                    s as u32,
-                    s as u32,
-                ));
-            }
-        }
-    }
-    for (line, color) in &shown {
-        let x = right - line.chars().count() as i32 * cell;
-        draw_text_absolute(
-            canvas,
-            font,
-            x + 2,
-            y + 2,
-            TextStyle::new(1.0, (12, 14, 12)),
-            line,
-            usize::MAX,
-        );
-        draw_text_absolute(
-            canvas,
-            font,
-            x,
-            y,
-            TextStyle::new(1.0, *color),
-            line,
-            usize::MAX,
-        );
-        y += row + gap;
-    }
-}
+/// O colorido dos plugues: vídeo, áudio esquerdo e direito.
+const PLUGS: [Rgb; 3] = [hex(0xf0b414), hex(0xe4e2ea), hex(0xcc1a1e)];
 
-/// The achievements notification (plan fase 4): a right-aligned block in
-/// the chin, mirroring `draw_brand` on the left. First line in the OSD
-/// green (the "CONQUISTA DESBLOQUEADA" header), the achievement name in
-/// near-white, the trailing line (points) in the nameplate's own grey —
-/// all flat on the glass with the same 2px dark shadow as the CH 3 banner.
-/// Lines longer than the space between the nameplate and the right margin
-/// are truncated with "..." so the two blocks never touch. `badge` is the
-/// image id registered via `set_image`, drawn left of the text.
-#[allow(clippy::too_many_arguments)] // canvas/font/images + 5 layout facts
-pub(super) fn draw_chin_osd(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    images: &HashMap<u64, ImgTex>,
-    screen: Rect,
-    out_h: u32,
-    nameplate: &str,
-    lines: &[String],
-    badge: Option<u64>,
-) {
-    const MARGIN: i32 = 24;
-    const LIGHT: (u8, u8, u8) = (235, 235, 225);
-    const BADGE: u32 = 56;
-    let chin_top = screen.bottom();
-    let chin_h = out_h as i32 - chin_top;
-    if chin_h < 24 || lines.is_empty() {
-        return;
-    }
-    let cell = GLYPH_W as i32;
-    let row = GLYPH_H as i32;
-    let gap = 4i32;
-    let has_badge = badge.is_some_and(|id| images.contains_key(&id));
-    let badge_room = if has_badge { BADGE as i32 + 12 } else { 0 };
-    // The nameplate's widest line sets this block's left limit, so a long
-    // achievement name truncates instead of colliding with it.
-    let nameplate_w = nameplate
-        .lines()
-        .map(|l| l.chars().count() as i32 * cell)
-        .max()
-        .unwrap_or(0);
-    let right = chin_right(screen, out_h, MARGIN);
-    let left_limit = screen.left() + nameplate_w + MARGIN * 2 + badge_room;
-    let max_cols = ((right - left_limit).max(cell) / cell) as usize;
-    let shown: Vec<String> = lines
-        .iter()
-        .map(|l| truncate_to_cols(l, max_cols))
-        .collect();
-    let block_h = shown.len() as i32 * row + (shown.len() as i32 - 1) * gap;
-    let mut y = chin_top + (chin_h - block_h) / 2;
-    let text_w = shown
-        .iter()
-        .map(|l| l.chars().count() as i32 * cell)
-        .max()
-        .unwrap_or(0);
-    if has_badge {
-        // Vertically centred in the chin, the same line as the text block's.
-        draw_image_absolute(
-            canvas,
-            images,
-            badge.unwrap_or(0),
-            right - text_w - badge_room,
-            chin_top + (chin_h - BADGE as i32) / 2,
-            BADGE,
-            BADGE,
-        );
-    }
-    for (i, line) in shown.iter().enumerate() {
-        let color = if i == 0 {
-            OSD_GREEN
-        } else if i + 1 == shown.len() {
-            BRAND_TEXT
-        } else {
-            LIGHT
-        };
-        let x = right - line.chars().count() as i32 * cell;
-        draw_text_absolute(
-            canvas,
-            font,
-            x + 2,
-            y + 2,
-            TextStyle::new(1.0, (12, 14, 12)),
-            line,
-            usize::MAX,
-        );
-        draw_text_absolute(
-            canvas,
-            font,
-            x,
-            y,
-            TextStyle::new(1.0, color),
-            line,
-            usize::MAX,
-        );
-        y += row + gap;
-    }
-}
+/// Quanto o fim do alívio, a ponta mais perto de quem olha, cai abaixo do
+/// centro da tomada.
+const PLUG_DROP: f32 = 9.6;
 
-/// `(rect da seta do app, rect da seta do core)` — `None` quando a linha
-/// não tem seta neste frame. Saída de [`draw_brand`] para o hit-test do
-/// idle (plan revision: "ao clicar no icone verde de atualizar").
-pub(super) type UpdateArrowRects = (Option<Rect>, Option<Rect>);
-
-pub(super) fn draw_brand(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    screen: Rect,
-    out_h: u32,
-    label: &str,
-    updates: (bool, bool),
-) -> UpdateArrowRects {
-    let mut arrows: UpdateArrowRects = (None, None);
-    let chin_top = screen.bottom();
-    let chin_h = out_h as i32 - chin_top;
-    if chin_h < 24 {
-        return arrows;
-    }
-    // A '\n' in the label stacks lines (plan revision: "no nameplate colocar
-    // a versão do PCSX Rearmed abaixo do PolystnX") — the block centred in
-    // the chin. When the chin can't fit them all, keep only the first (the
-    // app's own name/version) rather than spilling over the bezel.
-    let lines: Vec<&str> = label.split('\n').collect();
-    let row = GLYPH_H as i32;
-    let gap = 4i32;
-    let fits = chin_h >= (lines.len() as i32 * row + (lines.len() as i32 - 1) * gap).max(row);
-    let shown = if fits { &lines[..] } else { &lines[..1] };
-    let block_h = shown.len() as i32 * row + (shown.len() as i32 - 1) * gap;
-    let mut y = chin_top + (chin_h - block_h) / 2;
-    for (i, line) in shown.iter().enumerate() {
-        draw_text_absolute(
-            canvas,
-            font,
-            screen.left(),
-            y,
-            TextStyle::new(1.0, BRAND_TEXT),
-            line,
-            usize::MAX,
-        );
-        // The "tem update" arrow (plan revision: "um icone verde no
-        // nameplate ... uma seta verde pra cima com update") — right after
-        // the line's own text, vertically centred on it. Line 0 is the
-        // app's version, line 1 the core's.
-        let wants_arrow = i == 0 && updates.0 || i == 1 && updates.1;
-        if wants_arrow {
-            let ax = screen.left() + line.chars().count() as i32 * GLYPH_W as i32 + 10;
-            draw_update_arrow(canvas, ax, y + row / 2);
-            // Área de clique generosa (o ícone tem 11×12 px) — uma faixa
-            // da altura da linha, um pouco mais larga que a seta.
-            let hit = Rect::new(ax - 4, y, 19u32, row as u32);
-            if i == 0 {
-                arrows.0 = Some(hit);
-            } else {
-                arrows.1 = Some(hit);
-            }
-        }
-        y += row + gap;
-    }
-    arrows
-}
-
-/// The nameplate's "tem update" marker (plan revision: "uma seta verde pra
-/// cima com update") — a chunky pixel arrow pointing up, in the same green
-/// as the CH 3 banner / OSD header, with the furniture's usual 1px dark
-/// drop shadow. 11×12 px: a stepped triangle head (1-3-5-7-9 px rows,
-/// matching the bitmap font's chunkiness) over a 3px stem.
-pub(super) fn draw_update_arrow(canvas: &mut WindowCanvas, x: i32, y_center: i32) {
-    const HEAD_ROWS: [i32; 5] = [1, 3, 5, 7, 9];
-    const STEM_W: i32 = 3;
-    const STEM_H: i32 = 3;
-    let total_h = HEAD_ROWS.len() as i32 + STEM_H;
-    let top = y_center - total_h / 2;
-    let cx = x + 5; // centre line of the widest head row
-    let mut draw = |color: Color, ox: i32, oy: i32| {
-        canvas.set_draw_color(color);
-        for (r, &w) in HEAD_ROWS.iter().enumerate() {
-            let _ = canvas.fill_rect(Rect::new(cx - w / 2 + ox, top + r as i32 + oy, w as u32, 1));
-        }
-        let _ = canvas.fill_rect(Rect::new(
-            cx - STEM_W / 2 + ox,
-            top + HEAD_ROWS.len() as i32 + oy,
-            STEM_W as u32,
-            STEM_H as u32,
-        ));
+/// O cabo preto de um plugue: sai do alívio em (`x0`, `y0`) na direção de
+/// quem olha e cai pelo peso até `end`, no pé da TV.
+fn av_cable(p: &mut Pen, (x0, y0): (f32, f32), end: (f32, f32)) {
+    let (x1, y1) = end;
+    let curve = |dx: f32| -> Vec<(f32, f32)> {
+        (0..=16)
+            .map(|i| {
+                let t = i as f32 / 16.0;
+                (x0 + (x1 - x0) * t * t + dx, y0 + (y1 - y0) * t)
+            })
+            .collect()
     };
-    draw(Color::RGB(12, 14, 12), 1, 1); // shadow
-    draw(Color::RGB(OSD_GREEN.0, OSD_GREEN.1, OSD_GREEN.2), 0, 0);
+    p.stroke(&[curve(0.0)], 5.6, hex(0x000000));
+    p.stroke(&[curve(0.0)], 4.4, hex(0x1d1b1b));
+    p.stroke(&[curve(-0.6)], 1.7, hex(0x3d3a39));
+    p.stroke(&[curve(-0.8)], 0.7, hex(0x676361));
+}
+
+/// Um plugue RCA espetado de frente na tomada em (`cx`, `cy`), visto um
+/// pouco de cima: fatias redondas da parede da TV até a ponta do alívio,
+/// cada uma um tanto mais baixa que a de trás.
+fn av_plug(p: &mut Pen, cx: f32, cy: f32, c: Rgb) {
+    let shade = |c: Rgb, k: f32| {
+        let f = |v: u8| (v as f32 * k).clamp(0.0, 255.0) as u8;
+        (f(c.0), f(c.1), f(c.2))
+    };
+    // Uma fatia: a borda escura e o miolo claro puxado para a luz.
+    let slice = |p: &mut Pen, y: f32, r: f32, c: Rgb, k: f32| {
+        p.disc(cx, y, r, shade(c, k * 0.74));
+        p.disc(cx - r * 0.07, y - r * 0.05, r * 0.88, shade(c, k));
+    };
+    // A tomada na TV: o rebaixo, a flange cromada e o furo.
+    p.disc(cx, cy + 0.8, 10.8, hex(0x3b3733));
+    p.disc(cx, cy, 10.6, hex(0x050505));
+    p.disc(cx, cy, 9.6, hex(0x5d5a56));
+    p.disc(cx - 0.3, cy - 0.4, 9.0, hex(0xa9a6a1));
+    p.disc(cx, cy, 8.2, hex(0x0b0a0a));
+    // A sombra do plugue na flange.
+    p.rra((cx - 6.4, cy - 4.0, 15.0, 16.0), 7.5, (0, 0, 0), 120);
+    // O colar de metal, quase todo dentro da tomada.
+    for i in 0..3 {
+        let t = i as f32 / 2.0;
+        slice(p, cy - 0.6 + t, 6.8, hex(0xc4c3c1), 0.7 + 0.3 * t);
+    }
+    // O corpo colorido.
+    let body = |t: f32| cy + 0.9 + 4.0 * t;
+    p.disc(cx, body(0.0), 7.6, shade(c, 0.4));
+    for i in 0..=8 {
+        let t = i as f32 / 8.0;
+        slice(p, body(t), 7.4, c, 0.84 + 0.14 * t);
+    }
+    // O ombro, que fecha no alívio.
+    for i in 0..=8 {
+        let t = i as f32 / 8.0;
+        let r = 7.2 - 3.0 * t * t;
+        slice(p, cy + 5.0 + 1.6 * t, r, c, 1.0 + 0.14 * t);
+    }
+    // O alívio em anéis, do mesmo plástico, com o sulco escuro entre eles.
+    for i in 0..3 {
+        let t = i as f32;
+        let (y, r) = (cy + 7.2 + t * 1.2, 4.1 - t * 0.3);
+        p.disc(cx, y, r, shade(c, 0.32));
+        slice(p, y + 0.6, r - 0.15, c, 1.04 + 0.05 * t);
+    }
+    // O furo por onde o cabo sai.
+    p.disc(cx, cy + PLUG_DROP + 0.4, 2.9, hex(0x080707));
+}
+
+/// O queixo inteiro. `p` tem a origem no canto inferior esquerdo do vidro e
+/// as medidas dele (846 de largura); `h` é a altura até o pé da janela.
+/// `side` é a moldura à esquerda do vidro, até a borda da janela.
+/// `lines` é o aviso da vez, entre a marca e os controles.
+pub(super) fn draw_chin(
+    p: &mut Pen,
+    side: f32,
+    h: f32,
+    on: bool,
+    lines: &[(String, Rgb)],
+) -> TvChinControls {
+    if h < 40.0 {
+        return TvChinControls::offscreen(); // queixo curto demais: sem controles
+    }
+    let mid = h * 0.5;
+
+    // A marca, como no SixteeN: na borda esquerda do vidro, centrada na
+    // fileira dos controles, a pelo menos 35 da borda da janela (a moldura
+    // daqui é mais fina que a de lá). O símbolo recortado do logo e o nome.
+    let mut left = (35.0 - side).max(0.0);
+    if let Some((iw, ih)) = p.image_size(PANEL_CONSOLE_LOGO_IMG) {
+        let full_h = 79.0 * ih / iw.max(1.0);
+        let part = (23.0 / 79.0, 0.0, 40.0 / 79.0, (50.0 / full_h).min(1.0));
+        let b = (left, mid - 13.75, 22.0, 27.5);
+        p.image_part(PANEL_CONSOLE_LOGO_IMG, part, b);
+        left += 27.0;
+    }
+    if p.image(BRAND_LOGO_ID, (left, mid - 12.25, 76.0, 23.6))
+        .is_some()
+    {
+        left += 76.0;
+    }
+
+    let bw = 32.0 + ITEMS.iter().sum::<f32>() + ITEM_GAP * 3.0;
+    let (bx, by) = (846.0 - bw, mid - BOX_H / 2.0);
+    p.rr((bx, by + 1.0, bw, BOX_H), 10.0, hex(0x3a3632));
+    p.rr((bx, by, bw, BOX_H), 10.0, hex(0x100f0e));
+    p.rra((bx + 1.0, by, bw - 2.0, 5.0), 3.0, (0, 0, 0), 120);
+
+    let cap = Ui::new(8.0, CAPTION).semi().track(0.14);
+    let cap_mid = by + BOX_H - 9.0;
+    let key_mid = by + 17.5;
+    let ink = if on { hex(0xe2ddd5) } else { hex(0x9b958c) };
+    let mut x = bx + 16.0;
+
+    // AV 1: a legenda ao lado, para os cabos descerem livres.
+    p.mid(x, key_mid, cap, "AV 1");
+    let jack = |i: usize| x + 40.0 + i as f32 * JACK_STEP;
+    let jack_y = by + 16.0;
+    // O cabo sai da ponta do plugue, na frente dele.
+    for (i, c) in PLUGS.into_iter().enumerate() {
+        av_plug(p, jack(i), jack_y, c);
+        let end = (jack(1) + (i as f32 - 1.0) * (JACK_STEP - 2.2), h + 2.0);
+        av_cable(p, (jack(i), jack_y + PLUG_DROP + 0.6), end);
+    }
+    x += ITEMS[0] + ITEM_GAP;
+
+    // VOLUME: as duas metades de uma tecla só.
+    let vol = (x, key_mid - 11.5, 60.0, 23.0);
+    p.key(vol, 7.0);
+    p.rr((x + 29.5, vol.1 + 1.0, 1.0, 21.0), 0.0, hex(0x141211));
+    let st = Ui::new(14.0, ink).semi();
+    p.center(x + 15.0, key_mid, st, "−");
+    p.center(x + 45.0, key_mid, st, "+");
+    p.center(x + 30.0, cap_mid, cap, "VOLUME");
+    let vol_down = p.hit((x, by, 30.0, BOX_H));
+    let vol_up = p.hit((x + 30.0, by, 30.0, BOX_H));
+    x += ITEMS[1] + ITEM_GAP;
+
+    let menu = (x, key_mid - 10.5, 42.0, 21.0);
+    p.key(menu, 10.5);
+    let st = Ui::new(9.0, ink).semi().track(0.06);
+    p.center(x + 21.0, key_mid, st, "MENU");
+    p.center(x + 21.0, cap_mid, cap, tr!("PICTURE", "IMAGEM"));
+    let menu_hit = p.hit((x, by, 42.0, BOX_H));
+    x += ITEMS[2] + ITEM_GAP;
+
+    let power = (x, key_mid - 12.5, 25.0, 25.0);
+    p.key(power, 12.5);
+    let ring = ui_shapes::arc(x + 12.5, key_mid, 4.2, 0.0, 180.0)
+        .into_iter()
+        .chain(ui_shapes::arc(x + 12.5, key_mid, 4.2, 180.0, 360.0))
+        .collect();
+    p.stroke(&[ring], 1.7, if on { hex(0xd3cdc4) } else { ink });
+    let led = (x + 36.0, key_mid);
+    if on {
+        p.led(led.0, led.1, 3.0, LED_GREEN);
+    } else {
+        p.disc(led.0, led.1, 3.0, hex(0x3a3631));
+    }
+    p.center(x + 19.0, cap_mid, cap, "POWER");
+
+    // O aviso da vez, no vão entre a marca e a caixa.
+    if !lines.is_empty() {
+        let (x0, x1) = (left + 16.0, bx - 16.0);
+        let top = mid - lines.len() as f32 * 9.5;
+        for (i, (line, c)) in lines.iter().enumerate() {
+            let st = Ui::new(13.0, *c);
+            let st = if i == 0 { st.semi() } else { st };
+            let line = p.ellipsize(st, line, x1 - x0);
+            p.center((x0 + x1) / 2.0, top + 9.5 + i as f32 * 19.0, st, &line);
+        }
+    }
+
+    TvChinControls {
+        vol_down,
+        vol_up,
+        power: p.hit(power),
+        menu: menu_hit,
+    }
 }

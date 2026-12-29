@@ -2,6 +2,7 @@
 //! `polystnx` binary can call it between selector visits. Presentation is fixed:
 //! RF NTSC + CRT-tube warp (see docs/fase-0.md).
 
+use polystnx_platform::tr;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,8 @@ use polystnx_emulation::{
     AnalogStick, Button, Core, Frame as EmuFrame, PixelFormat as EmuFormat, MEMORY_SAVE_RAM,
 };
 use polystnx_platform::{
-    Cabinet, FrameRef, ModalBackdrop, PanelButton, PixelFormat as PlatFormat, Platform, UiEvent,
+    Cabinet, CardEntry, CardSaveRow, CardsView, FrameRef, MenuNav, ModalBackdrop, Osk, OskOutcome,
+    PanelButton, PixelFormat as PlatFormat, Platform, TextField, UiEvent, WindowButton, MAX_PORTS,
 };
 
 use crate::config::Config;
@@ -33,29 +35,13 @@ use self::notes::*;
 const SLOTS: u8 = 10;
 /// Max characters a pause-book free-text note may hold (plan revision) —
 /// enforced live, as it's typed, not just on save.
-const NOTE_CHAR_LIMIT: usize = 240;
+const NOTE_CHAR_LIMIT: usize = 120;
 /// The dim, near-still hiss the screen idles at once the console is off
 /// (plan §3.3) — also what the next screen fades in from, and the idle/root
 /// screen's resting level (`crate::idle`).
 pub(crate) const OFF_STATIC_LEVEL: f32 = 0.12;
 
 /// Why the run-loop returned.
-/// How long an unlock notification stays up (plan fase 4).
-const OSD_UNLOCK_TTL: Duration = Duration::from_secs(6);
-
-/// Stable image id for a badge name — distinct namespace from the art
-/// hashes (their ids are sha1-derived u64s; this flips a high bit).
-fn osd_badge_id(badge: &str) -> u64 {
-    // FNV-1a: stable, dependency-free, distinct namespace from the art ids
-    // (which are sha1-derived; this flips the top bit).
-    let mut v: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in badge.as_bytes() {
-        v ^= *b as u64;
-        v = v.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    v | 0x8000_0000_0000_0000
-}
-
 pub enum GameExit {
     /// Ejected — the caller should show the idle/root screen again (not the
     /// shelf directly). Carries the signal-off static level the screen
@@ -211,17 +197,11 @@ enum CoreCmd {
     },
 }
 
-/// O que um `Run` produz: frame, aspecto, áudio do quadro e — quando há
-/// sessão de RA ativa — cópia da RAM do quadro real (o tick do RA roda no
-/// main, contra a mesma memória que o original via `with_memory`).
+/// O que um `Run` produz: frame, aspecto, áudio do quadro.
 struct CoreOut {
     frame: Option<EmuFrame>,
     aspect: f32,
     audio: Vec<i16>,
-    /// A RAM do jogo como (ponteiro, tamanho) — SEM cópia (era um `to_vec`
-    /// de 2 MB por frame com sessão RA ativa). A leitura na main acontece
-    /// com o worker bloqueado no recv — ver o SAFETY no tick do RA.
-    ram: Option<(usize, usize)>,
 }
 
 /// Core bruto (handles de dlopen) atravessando uma fronteira de thread.
@@ -229,7 +209,6 @@ struct CoreRunning(Option<Core>);
 unsafe impl Send for CoreRunning {}
 fn spawn_core_worker(
     core: Core,
-    want_ram: bool,
 ) -> (
     std::sync::mpsc::Sender<CoreCmd>,
     std::sync::mpsc::Receiver<CoreOut>,
@@ -265,26 +244,23 @@ fn spawn_core_worker(
                         }
                         core.run();
                         let audio = core.audio().to_vec();
-                        let ram = want_ram
-                            .then(|| {
-                                core.memory_ptr(polystnx_emulation::MEMORY_SYSTEM_RAM)
-                                    .map(|(ptr, len)| (ptr as usize, len))
-                            })
-                            .flatten();
                         let aspect = core.av_info().aspect_ratio;
                         let frame = core.take_frame();
                         let _ = otx.send(CoreOut {
                             frame,
                             aspect,
                             audio,
-                            ram,
                         });
                     }
                     CoreCmd::Sram { tx } => {
                         let _ = tx.send(core.sram());
                     }
                     CoreCmd::Reset => core.reset(),
-                    CoreCmd::AnalogMode { on } => core.set_analog_mode(0, on),
+                    CoreCmd::AnalogMode { on } => {
+                        for port in 0..MAX_PORTS as u32 {
+                            core.set_analog_mode(port, on);
+                        }
+                    }
                     CoreCmd::TrayEject { ejected } => {
                         if core.set_eject_state(ejected).is_none() {
                             log::warn!("worker: core sem disk control interface");
@@ -327,7 +303,9 @@ fn spawn_core_worker(
                                 fresh.set_variable("pcsx_rearmed_nocdaudio", "disabled");
                                 fresh.init();
                                 if fresh.load_game(&reseed_disc, &[]).is_ok() {
-                                    fresh.set_analog_mode(0, analog);
+                                    for port in 0..MAX_PORTS as u32 {
+                                        fresh.set_analog_mode(port, analog);
+                                    }
                                     if let Some(bytes) = &card1 {
                                         fresh.write_memory(MEMORY_SAVE_RAM, bytes);
                                     }
@@ -350,7 +328,7 @@ fn spawn_core_worker(
                                             if card1.is_some() {
                                                 "card encaixado"
                                             } else {
-                                                "slot vazio"
+                                                tr!("empty slot", "slot vazio")
                                             }
                                         );
                                         running.0 = Some(fresh);
@@ -458,57 +436,73 @@ fn reset_pressed(flash: &HashMap<PanelButton, Instant>) -> bool {
 /// number in their label (plan revision — confusing next to the old
 /// cyclers): clicking any of the three now opens a modal to pick one, so
 /// the label just names the action. Cheats are no longer here: they are
-/// chosen in the Cheater Fish, before the game. Conquistas (plan revision: "mostre o
-/// botão mas mostre desativado") is the opposite policy: present whenever
-/// the RA account is configured, `enabled: false` when the game has no set
-/// (the click still lands — the runner answers with an OSD). Games are
+/// chosen in the Cheater Fish, before the game. Games are
 /// only ever picked from the shelf (plan revision: the in-panel
 /// insert/eject/m3u commands are gone), so there's nothing disc-shaped
 /// left to list here.
-fn command_rows(
-    flash: &HashMap<PanelButton, Instant>,
-    ra_on: bool,
-    has_achievements: bool,
-    all_slots_pinned: bool,
-) -> Vec<(PanelButton, String, bool)> {
-    let label = |b: PanelButton, base: &str| -> String {
-        if flashed(flash, b) {
-            format!("{base} (feito!)")
+fn command_rows(flash: &HashMap<PanelButton, Instant>) -> Vec<(PanelButton, String, bool)> {
+    [
+        (PanelButton::Notebook, tr!("Notes", "Notas")),
+        (PanelButton::PrintScreen, tr!("Shot", "Print")),
+        (PanelButton::SaveState, tr!("Save", "Salvar")),
+        (PanelButton::LoadState, tr!("Load", "Carregar")),
+    ]
+    .into_iter()
+    .map(|(b, name)| {
+        let label = if flashed(flash, b) {
+            tr!("Done!", "Feito!")
         } else {
-            base.to_string()
-        }
-    };
-    let mut rows = vec![(PanelButton::Notebook, "Anotações".to_string(), true)];
-    if ra_on {
-        rows.push((
-            PanelButton::Achievements,
-            "Conquistas".to_string(),
-            has_achievements,
-        ));
+            name
+        };
+        (b, label.to_string(), true)
+    })
+    .collect()
+}
+
+/// Um botão do controle com um diálogo aberto → o evento do clique que ele
+/// substitui (mover o destaque age direto no gabinete).
+fn modal_pad_event(
+    cab: &mut Cabinet,
+    modal: Modal,
+    cards: &CardsScreen,
+    nav: MenuNav,
+) -> Option<UiEvent> {
+    if modal == Modal::Cards {
+        return match nav {
+            MenuNav::Up => Some(UiEvent::ModalScrollUp),
+            MenuNav::Down => Some(UiEvent::ModalScrollDown),
+            MenuNav::Back => Some(UiEvent::ModalCancel),
+            // Apagar é só com o clique: A nunca confirma.
+            MenuNav::Confirm if !cards.confirm_delete => Some(UiEvent::CardUse),
+            _ => None,
+        };
     }
-    rows.push((
-        PanelButton::PrintScreen,
-        if all_slots_pinned {
-            // Every slot resists overwrite — a click here would have
-            // nowhere to land, so say so instead of the normal label
-            // (plan revision: "avisar quando 15 fixados").
-            "Printscreen: sem espaço (15 fixados)".to_string()
-        } else {
-            label(PanelButton::PrintScreen, "Printscreen")
+    match nav {
+        MenuNav::Up => cab.move_modal_cursor(0, -1),
+        MenuNav::Down => cab.move_modal_cursor(0, 1),
+        MenuNav::Left => cab.move_modal_cursor(-1, 0),
+        MenuNav::Right => cab.move_modal_cursor(1, 0),
+        MenuNav::Back => return Some(UiEvent::ModalCancel),
+        MenuNav::Confirm => match cab.modal_cursor() {
+            Some(i) => return Some(UiEvent::ModalPick(i as u16)),
+            // O primeiro toque só acende o destaque.
+            None => cab.move_modal_cursor(0, 1),
         },
-        true,
-    ));
-    rows.push((
-        PanelButton::SaveState,
-        label(PanelButton::SaveState, "Salvar"),
-        true,
-    ));
-    rows.push((
-        PanelButton::LoadState,
-        label(PanelButton::LoadState, "Carregar"),
-        true,
-    ));
-    rows
+        _ => {}
+    }
+    None
+}
+
+/// O mesmo, no caderno: LB/RB folheiam as anotações, os lados os prints.
+fn book_pad_event(nav: MenuNav) -> Option<UiEvent> {
+    match nav {
+        MenuNav::PageUp => Some(UiEvent::TextPrev),
+        MenuNav::PageDown => Some(UiEvent::TextNext),
+        MenuNav::Left => Some(UiEvent::NotePrev),
+        MenuNav::Right => Some(UiEvent::NoteNext),
+        MenuNav::Back => Some(UiEvent::TogglePause),
+        _ => None,
+    }
 }
 
 /// Write battery SRAM to `path` if it changed since the last flush.
@@ -709,39 +703,100 @@ fn frame_to_rgb8(frame: &EmuFrame) -> image::RgbImage {
     img
 }
 
+/// O campo de texto do jogo (anotação, nome do print, nome do card), com o
+/// teclado na tela de quem está no controle.
+struct Editor {
+    field: TextField,
+    osk: Osk,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            field: TextField::new("", 0, false),
+            osk: Osk::new(),
+        }
+    }
+}
+
+impl Editor {
+    fn open(&mut self, plat: &Platform, cab: &mut Cabinet, edit: NoteEdit, text: &str) {
+        self.field = TextField::new(text, edit.limit(), false);
+        self.osk.begin(plat.last_input_was_pad());
+        self.show(cab, edit);
+        plat.start_text_input(cab);
+    }
+
+    fn show(&self, cab: &mut Cabinet, edit: NoteEdit) {
+        let (draft, limit) = (Some(self.field.text()), edit.limit());
+        if edit.in_modal() {
+            cab.set_modal_draft(draft, limit, edit.heading());
+        } else {
+            cab.set_pause_draft(draft, limit, edit.heading());
+        }
+        cab.set_osk(Some((&self.osk, &self.field, edit.heading())));
+    }
+}
+
+/// O caminho do som do jogo até a caixa: o volume da TV e, se for o caso, o
+/// alto-falante dela.
+#[derive(Default)]
+struct GameSound {
+    buf: Vec<i16>,
+    speaker: polystnx_platform::TvSpeaker,
+}
+
+impl GameSound {
+    /// Enfileira o áudio de um quadro. TV desligada: nada toca e a fila é
+    /// limpa, e ao religar o som volta no tempo do jogo.
+    fn queue(&mut self, audio: &polystnx_platform::AudioOut, cab: &Cabinet, samples: &[i16]) {
+        if !cab.tv_on() {
+            audio.clear();
+            return;
+        }
+        let vol = cab.volume().min(16) as i32;
+        if vol == 0 {
+            return; // mudo, nada entra na fila
+        }
+        let small = cab.tv_sound() == polystnx_platform::TvSound::Speaker;
+        if vol == 16 && !small {
+            audio.queue(samples);
+            return;
+        }
+        self.buf.clear();
+        self.buf
+            .extend(samples.iter().map(|&s| (s as i32 * vol / 16) as i16));
+        if small {
+            self.speaker.process(&mut self.buf, audio.source_rate);
+        }
+        audio.queue(&self.buf);
+    }
+}
+
+/// O que o core lê neste quadro: o teclado e o primeiro controle na entrada
+/// 1, o segundo controle na 2. Com o ANALOG desligado os sticks ficam mudos.
+fn pad_snapshot(input: &polystnx_platform::Input, mute: bool, analog: bool) -> PadSnapshot {
+    let mut snap = PadSnapshot::default();
+    for port in 0..MAX_PORTS {
+        for (rb, pb) in PAD {
+            snap.buttons.push((port, rb, !mute && input.held(port, pb)));
+        }
+        let stick = |n| {
+            if analog {
+                input.analog(port, n)
+            } else {
+                (0, 0)
+            }
+        };
+        let ((lx, ly), (rx, ry)) = (stick(0), stick(1));
+        snap.analog.push((port, lx, ly, rx, ry));
+    }
+    snap
+}
+
 /// Load the core + ROM and run until the player leaves, drawing into `cab` (the
 /// one persistent window). `plat` and `cab` both outlive the call so `polystnx`
 /// can reuse them for the next screen.
-/// Enfileira o áudio do quadro passando pelo volume da TV (0..=16). TV
-/// desligada: nada toca (e a fila é limpa — ao religar, o áudio volta no
-/// tempo do jogo). Volume cheio: a fila recebe a amostra como veio.
-pub(crate) fn queue_game_audio(
-    audio: &polystnx_platform::AudioOut,
-    cab: &Cabinet,
-    samples: &[i16],
-    vol_buf: &mut Vec<i16>,
-) {
-    if !cab.tv_on() {
-        audio.clear();
-        return;
-    }
-    let vol = cab.volume() as i32;
-    if vol == 0 {
-        return; // mudo, nada entra na fila
-    }
-    if vol >= 16 {
-        audio.queue(samples);
-        return;
-    }
-    vol_buf.clear();
-    vol_buf.extend(
-        samples
-            .iter()
-            .map(|&s| (s as i32 * vol / 16).clamp(i16::MIN as i32, i16::MAX as i32) as i16),
-    );
-    audio.queue(vol_buf);
-}
-
 /// Guarda o quadro no buffer reutilizado do `last_frame` (565 converte
 /// para XRGB8888; 888 copia como veio).
 fn store_into(frame: &EmuFrame, buf: &mut Vec<u8>) {
@@ -851,7 +906,10 @@ pub fn run_game(
         log::info!("card 1: slot vazio — sem card pra salvar");
     }
 
-    core.load_game(&spec.rom, &[])
+    // Um `.poly` abre direto; só os de vários discos passam pelo cache.
+    let disc_path = crate::poly::playable(&spec.rom, &crate::dirs::disc_cache_dir())
+        .with_context(|| format!("abrindo {}", spec.rom.display()))?;
+    core.load_game(&disc_path, &[])
         .context("core rejected the disc")?;
     if let Some(bytes) = &card_seed {
         core.write_memory(MEMORY_SAVE_RAM, bytes);
@@ -903,15 +961,6 @@ pub fn run_game(
     let cheat_defs = polystnx_domain::cheats_for_title(&title);
     let cheat_path = cheat_state_path(&spec.save_dir, &title);
     let mut cheat_state = load_cheat_state(&cheat_path, cheat_defs.len());
-    // RetroAchievements hardcore (plan fase 3): cheats stay off entirely.
-    // A sessão exige a conta conectada (token Connect): sem ela não há
-    // lógica de conquista para ativar nem envio para o servidor.
-    let ra_on = !cfg.ra_user.is_empty() && cfg.ra_connect.is_some();
-    let ra_hardcore_active = ra_on && cfg.ra_hardcore;
-    if ra_hardcore_active && !cheat_defs.is_empty() {
-        log::info!("ra hardcore: cheats disabled for this session");
-        cheat_state = vec![false; cheat_defs.len()];
-    }
     if !cheat_defs.is_empty() {
         core.cheat_reset();
         for (i, (def, &on)) in cheat_defs.iter().zip(&cheat_state).enumerate() {
@@ -921,58 +970,12 @@ pub fn run_game(
     // --- side panel: logo, cartridge art, command legend, session timer
     // (plan §3.2) — cartridge art is new (plan revision): a second, optional
     // image alongside the logo, same local-file convention.
-    // RetroAchievements session (plan: `docs/plano-retroachievements.md`,
-    // fase 3) — armed only when the account is configured; identification
-    // and cache reads happen here, on cart insert.
-    let mut ra_session = if ra_on {
-        match crate::ra::Active::start(
-            &spec.rom,
-            &cfg.ra_user,
-            cfg.ra_connect.as_deref().unwrap_or(""),
-            cfg.ra_hardcore,
-        ) {
-            Ok(Some(a)) => {
-                log::info!(
-                    "ra: {} — {} conquista(s), hardcore {}",
-                    a.game_title,
-                    a.achievements().len(),
-                    if a.hardcore { "on" } else { "off" }
-                );
-                Some(a)
-            }
-            Ok(None) => None,
-            Err(e) => {
-                log::info!("ra: {e}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let ra_hardcore_active = ra_session.as_ref().is_some_and(|a| a.hardcore);
-    // Earned do servidor para a sessão (uma rede só na primeira vez — o
-    // disco cacheia por game id): conquistas ganhas fora deste app entram
-    // no set da sessão quando o worker chega, e a modal in-game as marca.
-    let mut ra_earned_worker = match (&ra_session, ra_on) {
-        (Some(a), true) => Some(crate::ra::fetch_game_earned_worker(
-            &cfg.ra_user,
-            &cfg.ra_token,
-            &a.hash,
-        )),
-        _ => None,
-    };
-    // Os badges do set em cache antes da primeira notificação (worker) — o
-    // bloco "CONQUISTA DESBLOQUEADA" sai com a imagem de primeira.
-    if ra_session.is_some() {
-        crate::ra::prefetch_badges(&spec.rom);
-    }
-
     // "Done!" flash for otherwise-silent actions (Nota/Salvar/Carregar) —
     // see `flashed`/`FLASH_DURATION`.
     let mut flash: HashMap<PanelButton, Instant> = HashMap::new();
     // The command legend's last drawn signature (a "(feito!)" flash active?
     // all print slots pinned?) — `None` forces the first frame to draw it.
-    let mut prev_sig: Option<(bool, bool)> = None;
+    let mut prev_sig: Option<bool> = None;
     // Drive: a tampa translúcida (OPEN abre/fecha sem desligar). O disco
     // escolhido na estante assenta no drive e lá fica — não há remoção nem
     // troca quente (plan revision: jogo só entra pela estante).
@@ -996,12 +999,7 @@ pub fn run_game(
     // Troca de card ao vivo (ReseedCards): o resultado aplica a reaplicação
     // de cheats — o core novo nasce sem eles.
     let mut pending_reseed: Option<std::sync::mpsc::Receiver<bool>> = None;
-    let commands = command_rows(
-        &flash,
-        ra_on,
-        ra_session.is_some(),
-        all_slots_pinned(&notes_meta),
-    );
+    let commands = command_rows(&flash);
     let decode_panel_art = |path: &Option<PathBuf>, kind: &str| {
         path.as_ref().and_then(|p| match decode_art(p, 640) {
             Ok(mut img) => {
@@ -1039,10 +1037,9 @@ pub fn run_game(
     // Console tag wordmark on the slot's base (plan revision) — reloaded per
     // game launch so a direct `emu-run` shows it too; the baked-in image is
     // the fallback (see `console_art`).
-    crate::console_art::load_slot_tag(cab);
+    crate::console_art::load_console_logo(cab);
     crate::console_art::load_cd_reader(cab);
     crate::console_art::load_cd_seat(cab);
-    crate::console_art::load_mc_logo(cab);
     // Sem arte de disco, o console gira o CD genérico (prata, com o nome).
     let cartridge_img = decode_panel_art(&spec.cartridge, "disco")
         .or_else(|| Some(crate::generic_disc::generic_disc(&title)));
@@ -1057,10 +1054,6 @@ pub fn run_game(
     );
     // O nome do card encaixado vai impresso no adesivo da porta.
     cab.set_card_labels(crate::memcard::card_name(current_card.as_deref()).as_deref());
-    // Never inherited from whatever screen ran before (idle/shelf/settings
-    // all turn it on) — see `Cabinet::show_close`'s own doc comment for why
-    // gameplay doesn't get one.
-    cab.set_close_button(false);
     // `set_cheats` has to come *after* `set_panel` — `set_panel` replaces
     // the whole `PanelInfo` (fresh `cheats: Vec::new()` included), so
     // calling this first, as an earlier revision did when the cheats-
@@ -1113,17 +1106,26 @@ pub fn run_game(
     if let Some(kind) = &spec.debug_shot_modal {
         if let Some((path, _)) = &spec.shot {
             match kind.as_str() {
-                "save" => cab.set_modal("Salvar estado", &save_slot_rows(&spec.save_dir, &title)),
-                "load" => cab.set_modal("Carregar estado", &load_slot_rows(&spec.save_dir, &title)),
+                "save" => cab.set_modal(
+                    tr!("Save state", "Salvar estado"),
+                    &save_slot_rows(&spec.save_dir, &title),
+                ),
+                "load" => cab.set_modal(
+                    tr!("Load state", "Carregar estado"),
+                    &load_slot_rows(&spec.save_dir, &title),
+                ),
                 "print" => cab.set_modal(
-                    "Onde salvar o print?",
+                    tr!("Where to save the screenshot?", "Onde salvar o print?"),
                     &print_slot_rows(&spec.notes_dir, &title, &notes_meta),
                 ),
                 // Not a real step on its own (there's no row list once
                 // naming starts) — previews the draft view `NoteEdit::
                 // PrintName` switches to after a slot's picked.
                 "print-name" => {
-                    cab.set_modal("Onde salvar o print?", &[]);
+                    cab.set_modal(
+                        tr!("Where to save the screenshot?", "Onde salvar o print?"),
+                        &[],
+                    );
                     cab.set_modal_draft(
                         Some(""),
                         NoteEdit::PrintName(1).limit(),
@@ -1175,7 +1177,6 @@ pub fn run_game(
         polystnx_platform::AudioOut::muted(audio_rate)
     });
     let mut input = plat.new_input();
-    let (badge_tx, badge_rx) = std::sync::mpsc::channel::<(u64, (u32, u32, Vec<u8>))>();
 
     let mut paused = false;
     let frame_time = Duration::from_secs_f64(1.0 / av.fps.max(1.0));
@@ -1190,8 +1191,7 @@ pub fn run_game(
     let mut last_dims: Option<(u32, u32)> = None;
     // Don't let the audio queue run more than ~0.15 s ahead (latency creep).
     let audio_cap = (av.sample_rate / 6.0) as usize;
-    // Buffer de rascunho do volume da TV — reaproveitado a cada quadro.
-    let mut vol_buf: Vec<i16> = Vec::new();
+    let mut sound = GameSound::default();
     // Vigia da câmera lenta: o jogo corre à velocidade do tick da UI (um
     // Run do core por tick) — se o core entregar menos de ~55 quadros/s por
     // 3 s seguidos (fora do boot e das janelas furadas por pausa/modal),
@@ -1248,13 +1248,13 @@ pub fn run_game(
     // the free-text note, a slot's caption, or a just-captured print's name
     // (see `NoteEdit`).
     let mut note_edit = NoteEdit::None;
-    let mut note_draft = String::new();
-    // O card sob ação/renomeação (plano §3 + plan revision "crud para
-    // memory cards"): (caminho, port 0|1). `Modal::CardsAction`,
-    // `CardsConfirm` e `NoteEdit::CardRename` leem daqui.
-    let mut card_action: Option<PathBuf> = None;
+    let mut editor = Editor::default();
+    // A tela dos memory cards e o card sendo renomeado.
+    let mut cards = CardsScreen::default();
     let mut card_rename: Option<PathBuf> = None;
-    // A save/load-state or print slot picker (plan revision) — see `Modal`.
+    // Um menu por cima do jogo acabou de fechar: o jogo só volta a ver o
+    // controle depois que os botões forem soltos.
+    let mut pad_mute = false;
     let mut modal = Modal::None;
     // Set the instant "Printscreen" is clicked; the frame that's live once
     // `core.run()` next produces one gets cloned into `print_capture` below
@@ -1264,7 +1264,7 @@ pub fn run_game(
     log::info!("running: entrada AV (composite) + tubo crt");
     // O core mora na thread dele; a interface continua a 60 fps com o
     // último quadro enquanto o PCSX Rearmed bloqueia (boot, FMV).
-    let (core_tx, core_rx, worker_handle) = spawn_core_worker(core, ra_session.is_some());
+    let (core_tx, core_rx, worker_handle) = spawn_core_worker(core);
     let mut in_flight = false;
     // Som do leitor de CD (plano revision: "na hesitação do core ou atraso
     // do quadro, inserir o som de leitura do cd"): a última vez que um
@@ -1302,7 +1302,7 @@ pub fn run_game(
                         in_flight = false;
                         frames += 1;
                         if audio.queued_frames() < audio_cap {
-                            queue_game_audio(&audio, cab, &out.audio, &mut vol_buf);
+                            sound.queue(&audio, cab, &out.audio);
                         }
                         if let Some(frame) = &out.frame {
                             store_into(frame, &mut last_frame);
@@ -1359,10 +1359,6 @@ pub fn run_game(
     }
 
     let exit = 'run: loop {
-        // Badges de conquista que as threads terminaram de baixar/decodificar.
-        while let Ok((id, (w, h, rgba))) = badge_rx.try_recv() {
-            cab.set_image(id, w, h, &rgba);
-        }
         // Descanso de tela: bloqueado só com o jogo de fato correndo.
         plat.set_playing(powered && !paused && modal == Modal::None && !plat.window_hidden());
         // A animação do memory card (plan revision: "ao inserir deve animar
@@ -1402,43 +1398,18 @@ pub fn run_game(
         if note_edit != NoteEdit::None {
             // Naming a fresh print (plan revision) renders in the modal, not
             // the notebook — everything else about polling/typing is shared.
-            let in_modal = matches!(note_edit, NoteEdit::PrintName(_) | NoteEdit::CardRename);
+            let in_modal = note_edit.in_modal();
             let te = plat.poll_text_entry();
-            if te.quit {
-                break 'run GameExit::Quit;
-            }
-            if te.backspace {
-                note_draft.pop();
-            }
-            for c in te.typed.chars() {
-                if note_draft.chars().count() < note_edit.limit() {
-                    note_draft.push(c);
-                }
-            }
-            // ⌘V/⌘C (Ctrl no resto) — o mesmo esquema de clipboard de todo
-            // campo de texto; o colado redesenha o rascunho como a digitação.
-            if let Some(paste) = &te.paste {
-                for c in paste.chars() {
-                    if note_draft.chars().count() < note_edit.limit() {
-                        note_draft.push(c);
-                    }
-                }
-            }
-            if te.copy {
-                plat.set_clipboard_text(&note_draft);
-            }
-            if !te.typed.is_empty() || te.backspace || te.paste.is_some() {
-                if in_modal {
-                    cab.set_modal_draft(Some(&note_draft), note_edit.limit(), note_edit.heading());
-                } else {
-                    cab.set_pause_draft(Some(&note_draft), note_edit.limit(), note_edit.heading());
-                }
-            }
-            let mut save = te.commit;
-            let mut cancel = te.cancel;
+            let (mut save, mut cancel) = match editor.osk.update(&te, &mut editor.field, plat) {
+                OskOutcome::Quit => break 'run GameExit::Quit,
+                OskOutcome::Commit => (true, false),
+                OskOutcome::Cancel => (false, true),
+                OskOutcome::Editing => (false, false),
+            };
+            editor.show(cab, note_edit);
             // O rename devolve o jogador ao picker (a lista mostra o nome
             // novo) — reaberto depois do fecho genérico do draft, adiante.
-            let mut card_reopen: Option<()> = None;
+            let mut card_reopen: Option<PathBuf> = None;
             if let Some((x, y)) = te.click {
                 let (ox, oy) = cab.window_to_output(x, y);
                 let hit = if in_modal {
@@ -1459,7 +1430,7 @@ pub fn run_game(
             if save {
                 match note_edit {
                     NoteEdit::Text => {
-                        let trimmed = note_draft.trim();
+                        let trimmed = editor.field.text().trim();
                         if trimmed.is_empty() {
                             delete_text_slot(&spec.notes_dir, &title, text_slot);
                             log::info!("text slot {text_slot}: cleared (saved empty)");
@@ -1470,10 +1441,19 @@ pub fn run_game(
                             }
                         }
                         show_text_slot(cab, &spec.notes_dir, &title, text_slot, &notes_meta);
+                        // Uma anotação fixada muda no painel junto.
+                        refresh_notes(
+                            cab,
+                            &spec.notes_dir,
+                            &title,
+                            note_slot,
+                            text_slot,
+                            &notes_meta,
+                        );
                     }
                     NoteEdit::SlotName => {
                         notes_meta.slots.entry(note_slot).or_default().label =
-                            note_draft.trim().to_string();
+                            editor.field.text().trim().to_string();
                         save_notes_meta(&spec.notes_dir, &title, &notes_meta);
                         show_note_slot(cab, &spec.notes_dir, &title, note_slot, &notes_meta);
                         log::info!("note slot {note_slot}: renamed");
@@ -1483,7 +1463,7 @@ pub fn run_game(
                             match save_note_image(&spec.notes_dir, &title, print_slot, frame) {
                                 Ok(_) => {
                                     notes_meta.slots.entry(print_slot).or_default().label =
-                                        note_draft.trim().to_string();
+                                        editor.field.text().trim().to_string();
                                     save_notes_meta(&spec.notes_dir, &title, &notes_meta);
                                     note_slot = print_slot;
                                     refresh_notes(
@@ -1502,7 +1482,8 @@ pub fn run_game(
                     }
                     NoteEdit::CardRename => {
                         if let Some(path) = card_rename.take() {
-                            match crate::memcard::rename(&path, note_draft.trim()) {
+                            card_reopen = Some(path.clone());
+                            match crate::memcard::rename(&path, editor.field.text().trim()) {
                                 Ok(new_path) => {
                                     log::info!("card renomeado -> {}", new_path.display());
                                     // O card pode estar encaixado em
@@ -1515,22 +1496,38 @@ pub fn run_game(
                                     if current_card.as_deref() == Some(path.as_path()) {
                                         current_card = Some(new_path.clone());
                                     }
+                                    card_reopen = Some(new_path);
                                     cab.set_card_labels(
                                         crate::memcard::card_name(current_card.as_deref())
                                             .as_deref(),
                                     );
                                 }
                                 Err(e) => {
-                                    log::warn!("renomeando {}: {e}", path.display())
+                                    log::warn!("renomeando {}: {e}", path.display());
+                                    let why = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                                        tr!(
+                                            "there is already a card with that name",
+                                            "já existe um card com esse nome"
+                                        )
+                                    } else {
+                                        tr!("choose another name", "escolha outro nome")
+                                    };
+                                    cab.push_osd(
+                                        &[tr!("NOT RENAMED", "NÃO RENOMEOU"), why],
+                                        Duration::from_secs(3),
+                                    );
                                 }
                             }
-                            card_reopen = Some(());
                         }
                     }
                     _ => {}
                 }
             }
             if save || cancel {
+                if note_edit == NoteEdit::CardRename && card_reopen.is_none() {
+                    card_reopen = card_rename.take();
+                }
+                pad_mute = true;
                 if in_modal {
                     cab.set_modal_draft(None, 0, "");
                     modal = Modal::None;
@@ -1540,14 +1537,17 @@ pub fn run_game(
                     cab.set_pause_draft(None, 0, "");
                 }
                 note_edit = NoteEdit::None;
-                note_draft.clear();
+                cab.set_osk(None);
                 plat.stop_text_input(cab);
-                if let Some(()) = card_reopen.take() {
-                    // De volta ao picker: a lista mostra o nome novo.
-                    let (rows, _) =
-                        card_rows_with_icons(&crate::dirs::memcards_dir(), current_card.as_deref());
+                if let Some(path) = card_reopen.take() {
+                    // De volta à tela dos cards, no mesmo card.
                     modal = Modal::Cards;
-                    cab.set_modal_with_icons("Memory Cards - slot 1", &rows);
+                    cards.show(
+                        cab,
+                        &crate::dirs::memcards_dir(),
+                        current_card.as_deref(),
+                        Some(&path),
+                    );
                 }
             }
             if in_modal {
@@ -1582,11 +1582,8 @@ pub fn run_game(
                     // minimizar em todas as telas"). Checked before every
                     // in-screen hit-test.
                     cab.try_tv_click(ox, oy);
-                    if cab.hit_close_button(ox, oy) {
-                        Some(UiEvent::CloseRequested)
-                    } else if cab.hit_minimize_button(ox, oy) {
-                        cab.minimize();
-                        None
+                    if let Some(b) = cab.click_window_button(ox, oy) {
+                        (b == WindowButton::Close).then_some(UiEvent::CloseRequested)
                     } else if modal != Modal::None {
                         // Not reachable during the naming step —
                         // that's `NoteEdit::PrintName`, polled
@@ -1597,6 +1594,14 @@ pub fn run_game(
                             Some(PanelButton::ModalCancel) => Some(UiEvent::ModalCancel),
                             Some(PanelButton::ModalScrollUp) => Some(UiEvent::ModalScrollUp),
                             Some(PanelButton::ModalScrollDown) => Some(UiEvent::ModalScrollDown),
+                            Some(PanelButton::CardNew) => Some(UiEvent::CardNew),
+                            Some(PanelButton::CardUse) => Some(UiEvent::CardUse),
+                            Some(PanelButton::CardRename) => Some(UiEvent::CardRename),
+                            Some(PanelButton::CardDelete) => Some(UiEvent::CardDelete),
+                            Some(PanelButton::CardDeleteConfirm) => {
+                                Some(UiEvent::CardDeleteConfirm)
+                            }
+                            Some(PanelButton::CardDeleteCancel) => Some(UiEvent::CardDeleteCancel),
                             _ => None,
                         }
                     } else if paused {
@@ -1623,40 +1628,30 @@ pub fn run_game(
                             PanelButton::Eject => Some(UiEvent::Eject),
                             PanelButton::Reset => Some(UiEvent::Reset),
                             PanelButton::Notebook => Some(UiEvent::TogglePause),
-                            PanelButton::Achievements => Some(UiEvent::OpenAchievementsModal),
                             PanelButton::Cards1 => Some(UiEvent::OpenCards),
                             PanelButton::Analog1 => Some(UiEvent::AnalogToggle(0)),
-                            // The shelf's own list button is shelf-side.
-                            PanelButton::ShelfAchievements => None,
                             PanelButton::PrintScreen => Some(UiEvent::OpenPrintModal),
                             PanelButton::SaveState => Some(UiEvent::OpenSaveModal),
                             PanelButton::LoadState => Some(UiEvent::OpenLoadModal),
-                            // The rest are all idle-screen-, pause-book- or
-                            // modal-only, never shown alongside the panel
-                            // that's up now. `Dev` is idle-screen-only too
-                            // (and its menu lives outside a game).
-                            PanelButton::Insert
-                            | PanelButton::Settings
-                            | PanelButton::Dev
-                            | PanelButton::ConsoleManual
-                            | PanelButton::CoreDownload
-                            | PanelButton::PauseContinue
-                            | PanelButton::PauseNotePrev
-                            | PanelButton::PauseNoteNext
-                            | PanelButton::PauseWrite
-                            | PanelButton::PauseNotePin
-                            | PanelButton::PauseNoteName
-                            | PanelButton::PauseTextPrev
-                            | PanelButton::PauseTextNext
-                            | PanelButton::PauseTextPin
-                            | PanelButton::PauseTextDelete
-                            | PanelButton::PauseDraftSave
-                            | PanelButton::PauseDraftCancel
-                            | PanelButton::ModalSlot(_)
-                            | PanelButton::ModalConfirm
-                            | PanelButton::ModalCancel
-                            | PanelButton::ModalScrollUp
-                            | PanelButton::ModalScrollDown => None,
+                            PanelButton::PanelPhotoPrev => Some(UiEvent::PanelPinCycle {
+                                photo: true,
+                                forward: false,
+                            }),
+                            PanelButton::PanelPhotoNext => Some(UiEvent::PanelPinCycle {
+                                photo: true,
+                                forward: true,
+                            }),
+                            PanelButton::PanelTextPrev => Some(UiEvent::PanelPinCycle {
+                                photo: false,
+                                forward: false,
+                            }),
+                            PanelButton::PanelTextNext => Some(UiEvent::PanelPinCycle {
+                                photo: false,
+                                forward: true,
+                            }),
+                            // O resto é da tela inicial, do caderno ou dos
+                            // diálogos: nunca está no painel do jogo.
+                            _ => None,
                         })
                     }
                 }
@@ -1670,6 +1665,17 @@ pub fn run_game(
         // que ninguém vê é bateria jogada fora. Na volta o livro de pausa
         // está esperando, como se o jogador tivesse pausado.
         let mut events = events;
+        // O controle nos menus por cima do jogo (que está parado): os botões
+        // viram os mesmos eventos dos cliques.
+        let nav = plat.pad_nav();
+        if modal != Modal::None {
+            for n in nav {
+                events.extend(modal_pad_event(cab, modal, &cards, n));
+            }
+        } else if paused {
+            events.extend(nav.into_iter().filter_map(book_pad_event));
+        }
+        let overlay_was_open = paused || modal != Modal::None;
         // DEBUG: liga o console sozinho 3 s depois de abrir o jogo (o clique
         // no POWER, para testes automatizados da tela do Cheater Fish).
         if !auto_power_done
@@ -1691,6 +1697,27 @@ pub fn run_game(
         }
         for ev in events {
             match ev {
+                UiEvent::PanelPinCycle { photo, forward } => {
+                    if photo {
+                        if let Some(s) =
+                            cycle_pinned(&notes_meta.pinned_photos(), note_slot, forward)
+                        {
+                            note_slot = s;
+                        }
+                    } else if let Some(s) =
+                        cycle_pinned(&notes_meta.pinned_texts(), text_slot, forward)
+                    {
+                        text_slot = s;
+                    }
+                    refresh_notes(
+                        cab,
+                        &spec.notes_dir,
+                        &title,
+                        note_slot,
+                        text_slot,
+                        &notes_meta,
+                    );
+                }
                 UiEvent::ToggleLid => {
                     lid_open = !lid_open;
                     // Como o console original: abrir a tampa PARA o leitor
@@ -1702,11 +1729,10 @@ pub fn run_game(
                     cab.set_drive(lid_open, true);
                     cab.push_osd(
                         &[if lid_open {
-                            "TAMPA ABERTA — LEITOR PARADO"
+                            tr!("LID OPEN — DRIVE STOPPED", "TAMPA ABERTA — LEITOR PARADO")
                         } else {
-                            "TAMPA FECHADA — LENDO"
+                            tr!("LID CLOSED — READING", "TAMPA FECHADA — LENDO")
                         }],
-                        None,
                         Duration::from_secs(2),
                     );
                 }
@@ -1724,11 +1750,24 @@ pub fn run_game(
                         plat.rumble_pad(0, 40000, 40000);
                     }
                     cab.push_osd(
-                        &[&format!(
-                            "ANALOG {} — analógico e vibração",
-                            if on { "LIGADO" } else { "DESLIGADO" }
+                        &[&tr!(
+                            format!(
+                                "ANALOG {} — sticks and rumble",
+                                if on {
+                                    tr!("ON", "LIGADO")
+                                } else {
+                                    tr!("OFF", "DESLIGADO")
+                                }
+                            ),
+                            format!(
+                                "ANALOG {} — analógico e vibração",
+                                if on {
+                                    tr!("ON", "LIGADO")
+                                } else {
+                                    tr!("OFF", "DESLIGADO")
+                                }
+                            )
                         )],
-                        None,
                         Duration::from_secs(2),
                     );
                 }
@@ -1764,7 +1803,7 @@ pub fn run_game(
                         // GameShark) vem ANTES de o jogo começar — é o único
                         // lugar onde se escolhe cheats.
                         {
-                            if cfg.cheater_fish && !cheat_defs.is_empty() && !ra_hardcore_active {
+                            if cfg.cheater_fish && !cheat_defs.is_empty() {
                                 match crate::cheater_fish::run(
                                     plat,
                                     cab,
@@ -1813,23 +1852,7 @@ pub fn run_game(
                             }
                         }
                         if !in_flight {
-                            let mut snap = PadSnapshot::default();
-                            // UMA entrada (plan revision: o suporte ao
-                            // controle 2 saiu "no momento").
-                            for (rb, pb) in PAD {
-                                snap.buttons.push((0, rb, input.held(0, pb)));
-                            }
-                            if analog_on[0] {
-                                snap.analog.push((
-                                    0,
-                                    input.analog(0, 0).0,
-                                    input.analog(0, 0).1,
-                                    input.analog(0, 1).0,
-                                    input.analog(0, 1).1,
-                                ));
-                            } else {
-                                snap.analog.push((0, 0, 0, 0, 0));
-                            }
+                            let snap = pad_snapshot(&input, pad_mute, analog_on[0]);
                             let _ = core_tx.send(CoreCmd::Run { input: snap });
                             in_flight = true;
                         }
@@ -1837,12 +1860,6 @@ pub fn run_game(
                         powered = true;
                         powered_since = Some(Instant::now());
                         cab.flash_ch3(CH3_FLASH);
-                        // Console power-on re-arms the RA hit counts (plan
-                        // fase 5) — earned stays authoritative locally, and
-                        // the server deduplicates.
-                        if let Some(ra) = &mut ra_session {
-                            ra.reset();
-                        }
                         log::info!("power on — resuming");
                     }
                 }
@@ -1857,9 +1874,6 @@ pub fn run_game(
                         let _ = core_tx.send(CoreCmd::TrayEject { ejected: lid_open });
                         cab.set_drive(lid_open, true);
                     } else {
-                        if let Some(ra) = &mut ra_session {
-                            ra.save_progress();
-                        }
                         if has_cartridge_art {
                             cartridge_eject_animation(cab);
                         }
@@ -1899,14 +1913,8 @@ pub fn run_game(
                 }
                 UiEvent::NoteWriteStart if paused && !notes_meta.text_slot(text_slot).pinned => {
                     note_edit = NoteEdit::Text;
-                    note_draft =
-                        read_text_slot(&spec.notes_dir, &title, text_slot).unwrap_or_default();
-                    cab.set_pause_draft(
-                        Some(&note_draft),
-                        NoteEdit::Text.limit(),
-                        NoteEdit::Text.heading(),
-                    );
-                    plat.start_text_input(cab);
+                    let text = read_text_slot(&spec.notes_dir, &title, text_slot);
+                    editor.open(plat, cab, note_edit, &text.unwrap_or_default());
                 }
                 UiEvent::NotePinToggle if paused => {
                     let m = notes_meta.slots.entry(note_slot).or_default();
@@ -1933,13 +1941,8 @@ pub fn run_game(
                 }
                 UiEvent::NoteNameStart if paused => {
                     note_edit = NoteEdit::SlotName;
-                    note_draft = notes_meta.slot(note_slot).label;
-                    cab.set_pause_draft(
-                        Some(&note_draft),
-                        NoteEdit::SlotName.limit(),
-                        NoteEdit::SlotName.heading(),
-                    );
-                    plat.start_text_input(cab);
+                    let label = notes_meta.slot(note_slot).label;
+                    editor.open(plat, cab, note_edit, &label);
                 }
                 UiEvent::TextPrev if paused && text_slot > 1 => {
                     text_slot -= 1;
@@ -1977,77 +1980,46 @@ pub fn run_game(
                     log::info!("text slot {text_slot}: deleted");
                 }
                 UiEvent::OpenSaveModal if powered => {
-                    if ra_hardcore_active {
-                        cab.push_osd(
-                            &["MODO HARDCORE", "savestates bloqueados"],
-                            None,
-                            Duration::from_secs(3),
-                        );
-                        continue;
-                    }
                     modal = Modal::SaveSlot;
-                    cab.set_modal("Salvar estado", &save_slot_rows(&spec.save_dir, &title));
+                    cab.set_modal(
+                        tr!("Save state", "Salvar estado"),
+                        &save_slot_rows(&spec.save_dir, &title),
+                    );
                 }
                 UiEvent::OpenLoadModal if powered => {
-                    if ra_hardcore_active {
-                        cab.push_osd(
-                            &["MODO HARDCORE", "loadstates bloqueados"],
-                            None,
-                            Duration::from_secs(3),
-                        );
-                        continue;
-                    }
                     modal = Modal::LoadSlot;
-                    cab.set_modal("Carregar estado", &load_slot_rows(&spec.save_dir, &title));
-                }
-                UiEvent::OpenAchievementsModal if powered => {
-                    let Some(ra) = &ra_session else {
-                        // O botão desativado (jogo sem set — plan revision:
-                        // "mostre o botão mas mostre desativado") continua
-                        // clicável de propósito: o OSD conta o porquê em vez
-                        // de o clique morrer em silêncio.
-                        cab.push_osd(
-                            &["CONQUISTAS", "sem conquistas neste jogo"],
-                            None,
-                            Duration::from_secs(3),
-                        );
-                        continue;
-                    };
-                    let (total, earned) = ra.earned_snapshot();
-                    // Cada linha diz o modo do ganho: [HC] hardcore,
-                    // [SC] softcore, [ ] não ganha (plan revision: "como
-                    // sei qual tipo ganhei ou já tenho?").
-                    let rows: Vec<(String, bool)> = ra
-                        .achievements()
-                        .iter()
-                        .map(|a| {
-                            let modo = match earned.get(&a.id) {
-                                Some(true) => " [HC]",
-                                Some(false) => " [SC]",
-                                None => "",
-                            };
-                            (
-                                format!("{} ({} pts){}", a.title, a.points, modo),
-                                earned.contains_key(&a.id),
-                            )
-                        })
-                        .collect();
-                    modal = Modal::Achievements;
-                    cab.set_modal(&format!("Conquistas {}/{}", earned.len(), total), &rows);
+                    cab.set_modal(
+                        tr!("Load state", "Carregar estado"),
+                        &load_slot_rows(&spec.save_dir, &title),
+                    );
                 }
                 UiEvent::OpenCards => {
                     // Troca quente (plan revision): funciona ligado — o SRAM
                     // do card atual é descarregado no arquivo dele antes do
                     // WriteMem do novo (o físico: puxa um card, encaixa
                     // outro; o jogo lê o que está no slot quando salva).
-                    let (rows, _) =
-                        card_rows_with_icons(&crate::dirs::memcards_dir(), current_card.as_deref());
                     modal = Modal::Cards;
-                    cab.set_modal_with_icons("Memory Cards - slot 1", &rows);
+                    cards.confirm_delete = false;
+                    cards.show(
+                        cab,
+                        &crate::dirs::memcards_dir(),
+                        current_card.as_deref(),
+                        current_card.as_deref(),
+                    );
                 }
                 UiEvent::OpenPrintModal if powered => {
                     if all_slots_pinned(&notes_meta) {
                         log::warn!("print skipped: all {NOTE_SLOTS} slots pinned");
+                        cab.push_osd(
+                            &[
+                                tr!("NO ROOM", "SEM ESPAÇO"),
+                                tr!(
+                                    "all 15 screenshots are pinned",
+                                    "os 15 prints estão fixados"
+                                ),
+                            ],
+                            Duration::from_secs(3),
+                        );
                     } else {
                         // The actual capture happens once `core.run()` next
                         // produces a frame, below — same "wait for a real
@@ -2081,8 +2053,13 @@ pub fn run_game(
                                 Err(e) => {
                                     log::warn!("slot {i}: save failed: {e}");
                                     cab.push_osd(
-                                        &["NÃO SALVOU", "erro ao gravar o state"],
-                                        None,
+                                        &[
+                                            tr!("NOT SAVED", "NÃO SALVOU"),
+                                            tr!(
+                                                "could not write the state",
+                                                "erro ao gravar o state"
+                                            ),
+                                        ],
                                         Duration::from_secs(4),
                                     );
                                 }
@@ -2090,8 +2067,10 @@ pub fn run_game(
                             None => {
                                 log::warn!("core doesn't support save states");
                                 cab.push_osd(
-                                    &["NÃO SALVOU", "o núcleo não gerou o state"],
-                                    None,
+                                    &[
+                                        tr!("NOT SAVED", "NÃO SALVOU"),
+                                        tr!("the core gave no state", "o núcleo não gerou o state"),
+                                    ],
                                     Duration::from_secs(4),
                                 );
                             }
@@ -2102,18 +2081,23 @@ pub fn run_game(
                         if let Ok(stamp) =
                             fs::read_to_string(disc_stamp_path(&spec.save_dir, &title, i as u8))
                         {
-                            let cur = disc_name(&spec.rom);
-                            if stamp.trim() != cur {
+                            if !same_disc(&stamp, &spec.rom) {
+                                let cur = disc_name(&spec.rom);
                                 log::warn!(
                                     "slot {i}: state é do disco {stamp} — o drive tem {cur}"
                                 );
                                 cab.push_osd(
                                     &[
-                                        "STATE DE OUTRO DISCO",
-                                        &format!("salvo no  {stamp}"),
-                                        &format!("drive tem  {cur}"),
+                                        tr!("STATE FROM ANOTHER DISC", "STATE DE OUTRO DISCO"),
+                                        &tr!(
+                                            format!("saved on  {stamp}"),
+                                            format!("salvo no  {stamp}")
+                                        ),
+                                        &tr!(
+                                            format!("drive has  {cur}"),
+                                            format!("drive tem  {cur}")
+                                        ),
                                     ],
-                                    None,
                                     Duration::from_secs(5),
                                 );
                             }
@@ -2132,16 +2116,20 @@ pub fn run_game(
                             Ok(_) => {
                                 log::warn!("slot {i}: core rejected the state");
                                 cab.push_osd(
-                                    &["NÃO CARREGOU", "state vazio ou recusado"],
-                                    None,
+                                    &[
+                                        tr!("NOT LOADED", "NÃO CARREGOU"),
+                                        tr!("state empty or refused", "state vazio ou recusado"),
+                                    ],
                                     Duration::from_secs(4),
                                 );
                             }
                             Err(e) => {
                                 log::warn!("slot {i}: não leu o state: {e}");
                                 cab.push_osd(
-                                    &["NÃO CARREGOU", "slot vazio ou ilegível"],
-                                    None,
+                                    &[
+                                        tr!("NOT LOADED", "NÃO CARREGOU"),
+                                        tr!("slot empty or unreadable", "slot vazio ou ilegível"),
+                                    ],
                                     Duration::from_secs(4),
                                 );
                             }
@@ -2151,327 +2139,252 @@ pub fn run_game(
                         let picked = i as u8 + 1; // modal rows are 0-based, slots 1..=15
                         if !notes_meta.slot(picked).pinned {
                             note_edit = NoteEdit::PrintName(picked);
-                            note_draft.clear();
-                            cab.set_modal_draft(
-                                Some(""),
-                                NoteEdit::PrintName(picked).limit(),
-                                NoteEdit::PrintName(picked).heading(),
-                            );
-                            plat.start_text_input(cab);
+                            editor.open(plat, cab, note_edit, "");
                         }
-                    }
-                    // Read-only list (plan fase 4): a pick closes, nothing
-                    // toggles.
-                    Modal::Achievements => {
-                        modal = Modal::None;
-                        cab.clear_modal();
                     }
                     Modal::Cards => {
-                        let dir = crate::dirs::memcards_dir();
-                        let (_, cards) = card_rows_with_icons(&dir, None);
-                        if i == 0 {
-                            // CRUD — criar: um card formatado em branco nasce
-                            // na biblioteca; encaixar é escolher ele depois.
-                            match crate::memcard::create_blank(&dir) {
-                                Ok(path) => {
-                                    log::info!("card {}: criado", path.display());
-                                    cab.push_osd(&["CARD CRIADO"], None, Duration::from_secs(2));
-                                }
-                                Err(e) => log::warn!("card novo: {e}"),
-                            }
-                            let (rows, _) = card_rows_with_icons(&dir, current_card.as_deref());
-                            cab.set_modal_with_icons("Memory Cards - slot 1", &rows);
-                            // Fica no picker — o card novo aparece na lista.
-                            continue;
-                        }
-                        let Some(path) = cards.get(i as usize - 1) else {
-                            continue;
-                        };
-                        // Segundo passo: as ações sobre o card, com a lista
-                        // dos saves (título, produto, ícone) no alto.
-                        card_action = Some(path.clone());
-                        let name =
-                            crate::memcard::card_name(Some(path.as_path())).unwrap_or_default();
-                        let info = crate::memcard::inspect(path);
-                        let used = info.as_ref().map(|c| c.used).unwrap_or(0);
-                        // Os 15 SLOTS do card (plan revision: "a lista dos
-                        // 15 slots"): usados com título/produto/ícone,
-                        // livres como "(vazio)". Os n primeiros índices são
-                        // os slots em uso — `Modal::CardsAction` usa
-                        // `n_saves` como fronteira (clicar num save é
-                        // informativo; as ações ficam abaixo da lista).
-                        let mut rows: Vec<CardModalRow> = Vec::new();
-                        if let Some(c) = &info {
-                            let mut by_slot = c.saves.iter();
-                            for slot in 1..=15usize {
-                                if slot <= c.used as usize {
-                                    if let Some(sav) = by_slot.next() {
-                                        rows.push((
-                                            format!(
-                                                "slot {slot}: {} — {}",
-                                                if sav.title.is_empty() {
-                                                    sav.product.clone()
-                                                } else {
-                                                    sav.title.clone()
-                                                },
-                                                sav.product
-                                            ),
-                                            false,
-                                            sav.icon.clone().map(|d| (16u32, 16u32, d)),
-                                        ));
-                                        continue;
-                                    }
-                                }
-                                rows.push((format!("slot {slot}: (vazio)"), false, None));
-                            }
-                        }
-                        // O card ENCAIXADo NESTE slot ganha a ação de ejetar
-                        // (plan revision: "com o console ligado deve poder
-                        // inserir, remover e trocar de slot").
-                        let seated_here = current_card.as_deref() == Some(path.as_path());
-                        rows.push(("Usar neste slot".to_string(), true, None));
-                        rows.push(("Renomear".to_string(), true, None));
-                        rows.push(("Apagar".to_string(), true, None));
-                        if seated_here {
-                            rows.push(("Ejetar do slot".to_string(), true, None));
-                        }
-                        modal = Modal::CardsAction;
-                        cab.set_modal_with_icons(&format!("{name} - {used}/15 blocos"), &rows);
-                    }
-                    Modal::CardsAction => {
-                        // Os 15 slots do card são linhas informativas.
-                        const CARD_SLOTS_CONST: u16 = 15;
-                        if i < CARD_SLOTS_CONST {
-                            // Slot informativo (os 15 do card): o picker segue
-                            // aberto — clicar num slot não fecha nada.
-                            continue;
-                        }
-                        modal = Modal::None;
-                        cab.clear_modal();
-                        let Some(path) = card_action.take() else {
-                            continue;
-                        };
-                        let name =
-                            crate::memcard::card_name(Some(path.as_path())).unwrap_or_default();
-                        let seated = current_card.as_deref() == Some(path.as_path());
-                        // As ações vêm depois dos 15 slots: 15 = Usar,
-                        // 16 = Renomear, 17 = Apagar. (A fronteira é o SLOT
-                        // COUNT, não a contagem de saves — ver o gate no
-                        // topo do braço.)
-                        const CARD_SLOTS: u16 = 15;
-                        match i - CARD_SLOTS {
-                            // Usar: encaixa no slot e imprime o nome no
-                            // adesivo da porta. Na troca quente (ligado), o
-                            // SRAM do card que sai é descarregado no arquivo
-                            // dele ANTES do WriteMem do novo — o físico:
-                            // puxa um card (que guarda o que tem) e encaixa
-                            // o outro.
-                            0 => {
-                                // Troca quente: descarrega a SRAM dos DOIS
-                                // slots antes de mexer (o card que sai de
-                                // cada posição guarda o que tem — flush é
-                                // only-if-changed, então é de graça).
-                                if powered {
-                                    drain_core!();
-                                }
-                                // LIGADO: a troca ao vivo é um ReseedCards
-                                // (WriteMem em sessão é sobrescrito pelo core
-                                // — probe). O card que sai já foi
-                                // descarregado pelo flush acima.
-                                if powered {
-                                    let mut bytes = vec![0u8; crate::memcard::CARD_SIZE];
-                                    match std::fs::read(&path) {
-                                        Ok(b) if b.len() == crate::memcard::CARD_SIZE => bytes = b,
-                                        Ok(_) => {
-                                            cab.push_osd(
-                                                &["CARD INVÁLIDO", "não tem 128 KB"],
-                                                None,
-                                                Duration::from_secs(3),
-                                            );
-                                            continue;
-                                        }
-                                        Err(e) => {
-                                            log::warn!("card: lendo {}: {e}", path.display());
-                                            continue;
-                                        }
-                                    }
-                                    let (d_tx, d_rx) = std::sync::mpsc::channel();
-                                    let _ = core_tx.send(CoreCmd::ReseedCards {
-                                        core_path: spec.core.clone(),
-                                        disc: spec.rom.clone(),
-                                        bios_dir: spec.system_dir.clone(),
-                                        save_dir: spec.save_dir.clone(),
-                                        card1: Some(bytes),
-                                        eject_tray: lid_open,
-                                        analog: analog_on[0],
-                                        tx: d_tx,
-                                    });
-                                    pending_reseed = Some(d_rx);
-                                    current_card = Some(path.clone());
-                                    log::info!("card anim: armazenado pending (insert powered)");
-                                    card_anim_pending = Some(true);
-                                    cab.set_card_labels(
-                                        crate::memcard::card_name(current_card.as_deref())
-                                            .as_deref(),
-                                    );
-                                    cab.push_osd(
-                                        &[&format!("CARD: {name}")],
-                                        None,
-                                        Duration::from_secs(2),
-                                    );
-                                    // Fecha o seletor: o encaixe anima na
-                                    // hora (plan revision: "quando apertar
-                                    // inserir card no slot, fechar a modal do
-                                    // MC e inserir o card").
-                                    modal = Modal::None;
-                                    cab.clear_modal();
-                                    continue;
-                                }
-                                // Slot único: o card que sai leva o que o
-                                // jogo salvou nele (flush antes de tudo).
-                                flush_card1!();
-                                // Desligado: o WriteMem fica no core pausado
-                                // e vale no power-on. A animação arma AQUI
-                                // também — o caso comum é encaixar com o
-                                // console desligado e ligar em seguida (o
-                                // gatilho só existia no caminho ligado: era
-                                // por isso que "nunca animava").
-                                card_anim_pending = Some(true);
-                                seat_card(&core_tx, &mut current_card, path.clone());
-                                cab.set_card_labels(
-                                    crate::memcard::card_name(current_card.as_deref()).as_deref(),
-                                );
-                                // O estado do slot é DA SESSÃO: encaixar é
-                                // sempre manual e nada persiste — todo
-                                // lançamento nasce com o slot vazio
-                                // (plan revision: "nunca inserir MC ao
-                                // inserir jogo, sempre deve inserir manual").
-                                // A persistência antiga na config
-                                // (card_slot1/2) saiu junto com o
-                                // auto-encaixe: era o mecanismo do apagão.
-                                cab.push_osd(
-                                    &[&format!("CARD: {name}")],
-                                    None,
-                                    Duration::from_secs(2),
-                                );
-                                // Fecha o seletor — o encaixe anima na hora.
-                                modal = Modal::None;
-                                cab.clear_modal();
-                                continue;
-                            }
-                            1 => {
-                                // Renomear: o draft vive DENTRO de um modal —
-                                // e o braço de ações acabou de fechar o dele
-                                // (clear_modal no topo): reabre um hospedeiro
-                                // antes, ou o draft não aparece e a TV fica
-                                // escura (o bug do "apagou a tela toda").
-                                card_rename = Some(path);
-                                note_edit = NoteEdit::CardRename;
-                                note_draft = name;
-                                let _ = seated;
-                                cab.set_modal("Memory Cards", &[]);
-                                cab.set_modal_draft(
-                                    Some(&note_draft),
-                                    note_edit.limit(),
-                                    note_edit.heading(),
-                                );
-                                plat.start_text_input(cab);
-                                continue;
-                            }
-                            2 => {
-                                // Apagar: confirmado em dois passos — e o
-                                // card encaixado em QUALQUER slot não apaga
-                                // (é o save vivo de um dos slots).
-                                if seated {
-                                    cab.push_osd(
-                                        &["CARD EM USO", "encaixe outro card antes de apagar"],
-                                        None,
-                                        Duration::from_secs(3),
-                                    );
-                                    card_action = Some(path);
-                                    continue;
-                                }
-                                // O braço de confirmar precisa do alvo: o
-                                // take() do topo já consumiu — devolve.
-                                card_action = Some(path);
-                                modal = Modal::CardsConfirm;
-                                cab.set_modal(
-                                    &format!("Apagar \"{name}\"?"),
-                                    &[
-                                        ("Sim, apagar para sempre".to_string(), true),
-                                        ("Cancelar".to_string(), true),
-                                    ],
-                                );
-                                continue;
-                            }
-                            3 if seated => {
-                                // Ejetar: o card SAI do slot com o console
-                                // ligado (plan revision: "inserir, remover e
-                                // trocar de slot" — reflete no jogo/BIOS).
-                                // O flush ANTES garante que o que o jogo
-                                // salvou fica no arquivo do card; a memória
-                                // do slot 1 vai a zero — o mais próximo de
-                                // "removido" que a API de memória do core
-                                // permite (ausência de card não é expressável;
-                                // o jogo/BIOS vê um card formatado em branco
-                                // até outro ser encaixado).
-                                if powered {
-                                    drain_core!();
-                                    flush_card1!();
-                                    // Ao vivo: core recriado com o slot
-                                    // vazio (zeros — o core formata no
-                                    // primeiro acesso do jogo/BIOS).
-                                    let (d_tx, d_rx) = std::sync::mpsc::channel();
-                                    let _ = core_tx.send(CoreCmd::ReseedCards {
-                                        core_path: spec.core.clone(),
-                                        disc: spec.rom.clone(),
-                                        bios_dir: spec.system_dir.clone(),
-                                        save_dir: spec.save_dir.clone(),
-                                        card1: Some(vec![0u8; crate::memcard::CARD_SIZE]),
-                                        eject_tray: lid_open,
-                                        analog: analog_on[0],
-                                        tx: d_tx,
-                                    });
-                                    pending_reseed = Some(d_rx);
-                                } else {
-                                    flush_card1!();
-                                    let _ = core_tx.send(CoreCmd::WriteMem {
-                                        id: MEMORY_SAVE_RAM,
-                                        bytes: vec![0; crate::memcard::CARD_SIZE],
-                                    });
-                                }
-                                current_card = None;
-                                card_anim_pending = Some(false);
-                                cab.push_osd(&["CARD EJETADO"], None, Duration::from_secs(2));
-                                // De volta ao picker, com o card fora do slot.
-                                // Fecha o seletor — a ejeção anima na hora
-                                // (plan revision: "ao apertar ejetar, animar
-                                // a ejeção e nao abrir a modal de MC").
-                                modal = Modal::None;
-                                cab.clear_modal();
-                                continue;
-                            }
-                            _ => continue,
-                        }
-                    }
-                    Modal::CardsConfirm => {
-                        modal = Modal::None;
-                        cab.clear_modal();
-                        let Some(path) = card_action.take() else {
-                            continue;
-                        };
-                        if i == 0 {
-                            match crate::memcard::delete(&path) {
-                                Ok(()) => {
-                                    log::info!("card {}: apagado", path.display());
-                                    cab.push_osd(&["CARD APAGADO"], None, Duration::from_secs(2));
-                                }
-                                Err(e) => log::warn!("card {}: apagando: {e}", path.display()),
-                            }
-                        }
+                        // Escolher na lista só troca o destaque.
+                        cards.selected = i as usize;
+                        cards.confirm_delete = false;
+                        cards.show(
+                            cab,
+                            &crate::dirs::memcards_dir(),
+                            current_card.as_deref(),
+                            None,
+                        );
                     }
                     Modal::None => {}
                 },
+                UiEvent::CardNew if modal == Modal::Cards => {
+                    let dir = crate::dirs::memcards_dir();
+                    match crate::memcard::create_blank(&dir) {
+                        Ok(path) => {
+                            log::info!("card {}: criado", path.display());
+                            cab.push_osd(
+                                &[tr!("CARD CREATED", "CARD CRIADO")],
+                                Duration::from_secs(2),
+                            );
+                            cards.confirm_delete = false;
+                            cards.show(cab, &dir, current_card.as_deref(), Some(&path));
+                        }
+                        Err(e) => {
+                            log::warn!("card novo: {e}");
+                            cab.push_osd(
+                                &[
+                                    tr!("NOT CREATED", "NÃO CRIOU"),
+                                    tr!("could not write the card", "erro ao gravar o card"),
+                                ],
+                                Duration::from_secs(3),
+                            );
+                        }
+                    }
+                }
+                UiEvent::CardUse if modal == Modal::Cards => {
+                    let Some(path) = cards.selected_path().cloned() else {
+                        continue;
+                    };
+                    if current_card.as_deref() == Some(path.as_path()) {
+                        // Ejetar: o que o jogo salvou vai para o arquivo do
+                        // card e o slot fica em branco — a API do core não
+                        // tem "sem card", então o jogo vê um card vazio até
+                        // outro ser encaixado.
+                        if powered {
+                            drain_core!();
+                            flush_card1!();
+                            // Ao vivo: core recriado com o slot
+                            // vazio (zeros — o core formata no
+                            // primeiro acesso do jogo/BIOS).
+                            let (d_tx, d_rx) = std::sync::mpsc::channel();
+                            let _ = core_tx.send(CoreCmd::ReseedCards {
+                                core_path: spec.core.clone(),
+                                disc: disc_path.clone(),
+                                bios_dir: spec.system_dir.clone(),
+                                save_dir: spec.save_dir.clone(),
+                                card1: Some(vec![0u8; crate::memcard::CARD_SIZE]),
+                                eject_tray: lid_open,
+                                analog: analog_on[0],
+                                tx: d_tx,
+                            });
+                            pending_reseed = Some(d_rx);
+                        } else {
+                            flush_card1!();
+                            let _ = core_tx.send(CoreCmd::WriteMem {
+                                id: MEMORY_SAVE_RAM,
+                                bytes: vec![0; crate::memcard::CARD_SIZE],
+                            });
+                        }
+                        current_card = None;
+                        card_anim_pending = Some(false);
+                        cab.push_osd(
+                            &[tr!("CARD EJECTED", "CARD EJETADO")],
+                            Duration::from_secs(2),
+                        );
+                    } else {
+                        // Usar: encaixa no slot e o nome vai no adesivo. O
+                        // card que sai leva antes o que o jogo salvou nele.
+                        let name =
+                            crate::memcard::card_name(Some(path.as_path())).unwrap_or_default();
+                        if crate::memcard::inspect(&path).is_none() {
+                            cab.push_osd(
+                                &[
+                                    tr!("INVALID CARD", "CARD INVÁLIDO"),
+                                    tr!(
+                                        "the file is not a memory card",
+                                        "o arquivo não é um memory card"
+                                    ),
+                                ],
+                                Duration::from_secs(3),
+                            );
+                            continue;
+                        }
+                        if powered {
+                            drain_core!();
+                            let mut bytes = vec![0u8; crate::memcard::CARD_SIZE];
+                            match std::fs::read(&path) {
+                                Ok(b) if b.len() == crate::memcard::CARD_SIZE => bytes = b,
+                                Ok(_) => {
+                                    cab.push_osd(
+                                        &[
+                                            tr!("INVALID CARD", "CARD INVÁLIDO"),
+                                            tr!("it is not 128 KB", "não tem 128 KB"),
+                                        ],
+                                        Duration::from_secs(3),
+                                    );
+                                    continue;
+                                }
+                                Err(e) => {
+                                    log::warn!("card: lendo {}: {e}", path.display());
+                                    continue;
+                                }
+                            }
+                            let (d_tx, d_rx) = std::sync::mpsc::channel();
+                            let _ = core_tx.send(CoreCmd::ReseedCards {
+                                core_path: spec.core.clone(),
+                                disc: disc_path.clone(),
+                                bios_dir: spec.system_dir.clone(),
+                                save_dir: spec.save_dir.clone(),
+                                card1: Some(bytes),
+                                eject_tray: lid_open,
+                                analog: analog_on[0],
+                                tx: d_tx,
+                            });
+                            pending_reseed = Some(d_rx);
+                            current_card = Some(path.clone());
+                        } else {
+                            flush_card1!();
+                            seat_card(&core_tx, &mut current_card, path.clone());
+                        }
+                        card_anim_pending = Some(true);
+                        cab.set_card_labels(
+                            crate::memcard::card_name(current_card.as_deref()).as_deref(),
+                        );
+                        cab.push_osd(&[&format!("CARD: {name}")], Duration::from_secs(2));
+                    }
+                    // Fecha a tela: o encaixe e a ejeção animam na hora.
+                    modal = Modal::None;
+                    cab.clear_modal();
+                }
+                UiEvent::CardRename if modal == Modal::Cards => {
+                    let Some(path) = cards.selected_path().cloned() else {
+                        continue;
+                    };
+                    note_edit = NoteEdit::CardRename;
+                    let name = crate::memcard::card_name(Some(path.as_path()));
+                    card_rename = Some(path);
+                    editor.open(plat, cab, note_edit, &name.unwrap_or_default());
+                }
+                UiEvent::CardDelete if modal == Modal::Cards => {
+                    let seated = current_card.is_some()
+                        && cards.selected_path().map(PathBuf::as_path) == current_card.as_deref();
+                    if seated {
+                        // O card encaixado é o save vivo do jogo.
+                        cab.push_osd(
+                            &[
+                                tr!("CARD IN USE", "CARD EM USO"),
+                                tr!(
+                                    "eject the card before deleting",
+                                    "ejete o card antes de apagar"
+                                ),
+                            ],
+                            Duration::from_secs(3),
+                        );
+                    } else if cards.selected_path().is_some() {
+                        cards.confirm_delete = true;
+                        cards.show(
+                            cab,
+                            &crate::dirs::memcards_dir(),
+                            current_card.as_deref(),
+                            None,
+                        );
+                    }
+                }
+                UiEvent::CardDeleteCancel if modal == Modal::Cards => {
+                    cards.confirm_delete = false;
+                    cards.show(
+                        cab,
+                        &crate::dirs::memcards_dir(),
+                        current_card.as_deref(),
+                        None,
+                    );
+                }
+                UiEvent::CardDeleteConfirm if modal == Modal::Cards && cards.confirm_delete => {
+                    cards.confirm_delete = false;
+                    if let Some(path) = cards.selected_path().cloned() {
+                        match crate::memcard::delete(&path) {
+                            Ok(()) => {
+                                log::info!("card {}: apagado", path.display());
+                                cab.push_osd(
+                                    &[tr!("CARD DELETED", "CARD APAGADO")],
+                                    Duration::from_secs(2),
+                                );
+                            }
+                            Err(e) => {
+                                log::warn!("card {}: apagando: {e}", path.display());
+                                cab.push_osd(
+                                    &[
+                                        tr!("NOT DELETED", "NÃO APAGOU"),
+                                        tr!(
+                                            "could not delete the file",
+                                            "erro ao apagar o arquivo"
+                                        ),
+                                    ],
+                                    Duration::from_secs(3),
+                                );
+                            }
+                        }
+                    }
+                    cards.show(
+                        cab,
+                        &crate::dirs::memcards_dir(),
+                        current_card.as_deref(),
+                        None,
+                    );
+                }
+                UiEvent::ModalCancel if modal == Modal::Cards && cards.confirm_delete => {
+                    // B no meio da confirmação só desiste de apagar.
+                    cards.confirm_delete = false;
+                    cards.show(
+                        cab,
+                        &crate::dirs::memcards_dir(),
+                        current_card.as_deref(),
+                        None,
+                    );
+                }
+                UiEvent::ModalScrollUp | UiEvent::ModalScrollDown if modal == Modal::Cards => {
+                    let last = cards.list.len().saturating_sub(1);
+                    cards.selected = if matches!(ev, UiEvent::ModalScrollUp) {
+                        cards.selected.saturating_sub(1)
+                    } else {
+                        (cards.selected + 1).min(last)
+                    };
+                    cards.confirm_delete = false;
+                    cards.show(
+                        cab,
+                        &crate::dirs::memcards_dir(),
+                        current_card.as_deref(),
+                        None,
+                    );
+                }
                 UiEvent::ModalCancel => {
                     modal = Modal::None;
                     print_capture = None;
@@ -2487,10 +2400,15 @@ pub fn run_game(
                 UiEvent::TogglePause
                 | UiEvent::OpenSaveModal
                 | UiEvent::OpenLoadModal
-                | UiEvent::OpenAchievementsModal
                 | UiEvent::OpenPrintModal
                 | UiEvent::ModalScrollUp
                 | UiEvent::ModalScrollDown
+                | UiEvent::CardNew
+                | UiEvent::CardUse
+                | UiEvent::CardRename
+                | UiEvent::CardDelete
+                | UiEvent::CardDeleteConfirm
+                | UiEvent::CardDeleteCancel
                 | UiEvent::NotePrev
                 | UiEvent::NoteNext
                 | UiEvent::NoteWriteStart
@@ -2505,20 +2423,17 @@ pub fn run_game(
                 | UiEvent::MouseMove(..) => {}
             }
         }
+        if overlay_was_open && !paused && modal == Modal::None {
+            pad_mute = true;
+        }
+        pad_mute = pad_mute && !plat.pad_released();
         // The command legend only changes when a "(feito!)" flash starts or
-        // ends, or the print-slots-pinned state flips — rebuilding its
+        // ends — rebuilding its
         // Strings at 60fps for an unchanged panel was churn (perf pass).
         let flashing_now = flash.values().any(|t| t.elapsed() < FLASH_DURATION);
-        let all_pinned = all_slots_pinned(&notes_meta);
-        let sig = (flashing_now, all_pinned);
-        if Some(sig) != prev_sig {
-            cab.set_commands(&command_rows(
-                &flash,
-                ra_on,
-                ra_session.is_some(),
-                all_pinned,
-            ));
-            prev_sig = Some(sig);
+        if Some(flashing_now) != prev_sig {
+            cab.set_commands(&command_rows(&flash));
+            prev_sig = Some(flashing_now);
         }
         cab.set_reset_pressed(reset_pressed(&flash));
 
@@ -2617,8 +2532,7 @@ pub fn run_game(
                                      {audio_dropped} quadros)",
                                     cab.renderer_name()
                                 );
-                                // O OSD saiu (disputava o chin com o selo
-                                // de RA) — o aviso vive no log, com fps,
+                                // O aviso vive no log, com fps,
                                 // renderer e descartes de áudio.
                                 audio_dropped = 0;
                             }
@@ -2630,75 +2544,13 @@ pub fn run_game(
                         note_request = Some(note_slot);
                     }
                     if audio.queued_frames() < audio_cap && !cfg.mute_game {
-                        queue_game_audio(&audio, cab, &out.audio, &mut vol_buf);
+                        sound.queue(&audio, cab, &out.audio);
                     } else if !cfg.mute_game {
                         // Cap cheio: o quadro de áudio é descartado (a
                         // alternativa, bloquear, atrasaria o core). Conta
                         // para o vigia da câmera lenta — descartes em massa
                         // = produção acima do consumo real.
                         audio_dropped += 1;
-                    }
-
-                    // Earned do servidor chegando: une no set da sessão.
-                    if let Some(rx) = &ra_earned_worker {
-                        match rx.try_recv() {
-                            Ok((_, Some(ids))) => {
-                                if let Some(ra) = &mut ra_session {
-                                    ra.absorb_earned(&ids);
-                                }
-                                ra_earned_worker = None;
-                            }
-                            Ok((_, None)) => ra_earned_worker = None,
-                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                                ra_earned_worker = None
-                            }
-                            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                        }
-                    }
-
-                    // RA evaluation contra a RAM do quadro real (cópia que o
-                    // worker fez antes do run-ahead).
-                    if let (true, Some(ra), Some((ptr, len))) = (powered, &mut ra_session, &out.ram)
-                    {
-                        // SAFETY: o worker está bloqueado no recv — o Run
-                        // seguinte só é enviado depois deste bloco — então a
-                        // RAM do core não é mutada nem realocada durante a
-                        // leitura; o ponteiro é válido enquanto o jogo
-                        // carregado vive (re-consultado a cada Run).
-                        let ram = unsafe { std::slice::from_raw_parts(*ptr as *const u8, *len) };
-                        let unlocks = ra.tick(ram);
-                        for unlock in unlocks {
-                            log::info!(
-                                "ra: CONQUISTA DESBLOQUEADA — {} (+{} pts)",
-                                unlock.title,
-                                unlock.points
-                            );
-                            crate::sfx::play(cab, crate::sfx::Sfx::Achievement);
-                            ra_session
-                                .as_ref()
-                                .expect("checked above")
-                                .submit_unlock(&unlock);
-                            // O badge: do cache ou baixado — numa thread, nunca no
-                            // laço do jogo (o download segurava o frame por
-                            // centenas de ms). O aviso sai na hora; a imagem entra
-                            // quando chegar (o laço drena `badge_rx` a cada quadro).
-                            let badge = unlock.badge.clone();
-                            if !badge.is_empty() {
-                                let tx = badge_tx.clone();
-                                std::thread::spawn(move || {
-                                    let path = crate::ra::badge_path(&badge)
-                                        .or_else(|| crate::ra::download_badge(&badge));
-                                    if let Some(img) = path.and_then(|p| decode_art(&p, 512).ok()) {
-                                        let _ = tx.send((osd_badge_id(&badge), img));
-                                    }
-                                });
-                            }
-                            cab.push_osd(
-                                &[&unlock.title, &format!("+{} pts", unlock.points)],
-                                Some(osd_badge_id(&unlock.badge)),
-                                OSD_UNLOCK_TTL,
-                            );
-                        }
                     }
 
                     if let Some(frame) = &out.frame {
@@ -2716,7 +2568,7 @@ pub fn run_game(
                             print_pending = false;
                             modal = Modal::PrintSlot;
                             cab.set_modal(
-                                "Onde salvar o print?",
+                                tr!("Where to save the screenshot?", "Onde salvar o print?"),
                                 &print_slot_rows(&spec.notes_dir, &title, &notes_meta),
                             );
                         }
@@ -2830,25 +2682,7 @@ pub fn run_game(
             // passe — o quadro em voo é consumido no próximo, a tempo do
             // pacing, sem desperdiçar uma iteração por frame.
             if !in_flight {
-                let mut snap = PadSnapshot::default();
-                // UMA entrada (plan revision: o suporte ao controle 2 saiu
-                // "no momento") — o pad 1 é o teclado/gamepad 1.
-                for (rb, pb) in PAD {
-                    snap.buttons.push((0, rb, input.held(0, pb)));
-                }
-                // O botão ANALOG da entrada: desligado, os sticks ficam
-                // mudos (o controle vira digital, igual ao original).
-                if analog_on[0] {
-                    snap.analog.push((
-                        0,
-                        input.analog(0, 0).0,
-                        input.analog(0, 0).1,
-                        input.analog(0, 1).0,
-                        input.analog(0, 1).1,
-                    ));
-                } else {
-                    snap.analog.push((0, 0, 0, 0, 0));
-                }
+                let snap = pad_snapshot(&input, pad_mute, analog_on[0]);
                 let _ = core_tx.send(CoreCmd::Run { input: snap });
                 in_flight = true;
             }
@@ -2863,9 +2697,10 @@ pub fn run_game(
             // (desligado = digital, sem vibração; igual ao DualShock). A
             // força é reapresentada a cada quadro enquanto o jogo quiser.
             if powered && analog_on[0] {
-                let [(strong, weak), _] = polystnx_emulation::rumble();
-                if strong > 0 || weak > 0 {
-                    plat.rumble_pad(0, strong, weak);
+                for (port, (strong, weak)) in polystnx_emulation::rumble().into_iter().enumerate() {
+                    if strong > 0 || weak > 0 {
+                        plat.rumble_pad(port, strong, weak);
+                    }
                 }
             }
             // ReseedCards concluiu? O core novo nasceu SEM cheats — a
@@ -2988,9 +2823,6 @@ pub fn run_game(
     }
     add_playtime(&spec.save_dir, &title, powered_elapsed.as_secs());
 
-    if let Some(ra) = &mut ra_session {
-        ra.save_progress();
-    }
     log::info!("game loop done");
     Ok(exit)
 }
@@ -3008,12 +2840,11 @@ mod tests {
         assert!(sanitize_dir_name(&"ã".repeat(300)).len() <= 200);
     }
 
-    use super::card_rows_with_icons;
     use super::{
-        add_playtime, audio_mudo, cheat_state_path, delete_text_slot, frame_to_rgb8, game_dir,
-        legacy_note_text_path, load_cheat_state, luma_grid, migrate_legacy_text_notes, note_dir,
-        note_slot_path, note_text_slot_path, read_text_slot, rom_title, save_cheat_state,
-        save_note_image, save_text_slot, state_file, total_playtime_secs, EmuFrame,
+        add_playtime, audio_mudo, cheat_state_path, cycle_pinned, delete_text_slot, frame_to_rgb8,
+        game_dir, legacy_note_text_path, load_cheat_state, luma_grid, migrate_legacy_text_notes,
+        note_dir, note_slot_path, note_text_slot_path, read_text_slot, rom_title, save_cheat_state,
+        save_note_image, save_text_slot, state_file, total_playtime_secs, CardsScreen, EmuFrame,
     };
     use polystnx_emulation::PixelFormat as EmuFormat;
 
@@ -3072,20 +2903,33 @@ mod tests {
         std::fs::write(dir.join("RPG.mcr"), b"b").unwrap();
         std::fs::write(dir.join("leia-me.txt"), b"not a card").unwrap();
 
-        let (rows, cards) = card_rows_with_icons(&dir, None);
-        // Linha 0 é sempre "criar"; depois os .mcr em ordem de nome. O
-        // conteúdo b"a" não é um card válido — o rótulo avisa.
-        assert_eq!(rows[0].0, "(criar cartão novo)");
-        assert_eq!(cards.len(), 2);
-        assert!(rows[1].0.starts_with("Cartão 1"));
-        assert!(rows[1].0.contains("0/15 blocos"));
-        assert!(rows[2].0.contains("inválido"));
+        let (one, rpg) = (dir.join("Cartão 1.mcr"), dir.join("RPG.mcr"));
+        let mut screen = CardsScreen::default();
+        let view = screen.reload(&dir, Some(&rpg), None);
+        assert_eq!(screen.list, [one.clone(), rpg.clone()]);
+        assert_eq!(view.cards[0].name, "Cartão 1");
+        assert!(view.cards[0].valid && view.cards[0].used.is_empty());
+        assert!(!view.cards[1].valid);
+        assert_eq!((view.selected, view.seated), (0, Some(1)));
 
-        // O card no slot ganha o sufixo "— no slot".
-        let (rows, _) = card_rows_with_icons(&dir, Some(&cards[0]));
-        assert!(rows[1].0.contains("- no slot"));
+        // O destaque vai para o card pedido e não escapa da lista quando um
+        // card some.
+        assert_eq!(screen.reload(&dir, None, Some(&rpg)).selected, 1);
+        std::fs::remove_file(&rpg).unwrap();
+        let view = screen.reload(&dir, Some(&rpg), None);
+        assert_eq!((view.selected, view.seated), (0, None));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pinned_notes_cycle_around() {
+        assert_eq!(cycle_pinned(&[], 1, true), None);
+        assert_eq!(cycle_pinned(&[2, 5, 9], 5, true), Some(9));
+        assert_eq!(cycle_pinned(&[2, 5, 9], 9, true), Some(2));
+        assert_eq!(cycle_pinned(&[2, 5, 9], 2, false), Some(9));
+        // Slot aberto sem fixar: o painel mostra o primeiro, e anda dele.
+        assert_eq!(cycle_pinned(&[2, 5, 9], 1, true), Some(5));
     }
 
     #[test]

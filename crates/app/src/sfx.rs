@@ -21,10 +21,6 @@ pub enum Sfx {
     PowerOn,
     /// Power switch flipping off — replaces the synthesized buzz cut.
     PowerOff,
-    /// Achievement unlocked (plan revision: "coloque uma notificação sonora
-    /// ao ganhar uma conquista") — a synthesized ascending chime, made
-    /// in-repo (no Pixabay credit due), same fixed format as the foley set.
-    Achievement,
     /// O leitor de CD-ROM lendo — hesitação do core (boot, load, FMV) ou
     /// tela congelada + áudio mudo por 1 s (era PCSX Rearmed: o core leve
     /// não hesita, o freeze de loading revela a leitura). Foley real da
@@ -40,7 +36,6 @@ fn embedded(name: Sfx) -> Embedded {
     match name {
         Sfx::PowerOn => Embedded(include_bytes!("sfx/power_on.wav")),
         Sfx::PowerOff => Embedded(include_bytes!("sfx/power_off.wav")),
-        Sfx::Achievement => Embedded(include_bytes!("sfx/achievement.wav")),
         Sfx::CdSeek => Embedded(include_bytes!("sfx/cd_seek.wav")),
     }
 }
@@ -52,7 +47,6 @@ fn embedded(name: Sfx) -> Embedded {
 struct Bank {
     power_on: Option<Vec<i16>>,
     power_off: Option<Vec<i16>>,
-    achievement: Option<Vec<i16>>,
     cd_seek: Option<Vec<i16>>,
 }
 
@@ -62,7 +56,6 @@ fn bank() -> &'static Bank {
     BANK.get_or_init(|| Bank {
         power_on: decode(embedded(Sfx::PowerOn).0),
         power_off: decode(embedded(Sfx::PowerOff).0),
-        achievement: decode(embedded(Sfx::Achievement).0),
         cd_seek: decode(embedded(Sfx::CdSeek).0),
     })
 }
@@ -76,7 +69,6 @@ pub fn play(cab: &mut Cabinet, name: Sfx) -> bool {
     let bank_match = match name {
         Sfx::PowerOn => &b.power_on,
         Sfx::PowerOff => &b.power_off,
-        Sfx::Achievement => &b.achievement,
         Sfx::CdSeek => &b.cd_seek,
     };
     let Some(samples) = bank_match else {
@@ -140,7 +132,6 @@ mod tests {
             // que trocou o foley SNES por ele).
             (Sfx::PowerOn, 3800, 4200),
             (Sfx::PowerOff, 650, 850),
-            (Sfx::Achievement, 800, 1000),
         ] {
             let d = decode(embedded(name).0).unwrap_or_else(|| panic!("falhou o parse"));
             let ms = d.len() as u64 * 1000 / RATE as u64;

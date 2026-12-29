@@ -23,7 +23,7 @@ fn main() -> anyhow::Result<()> {
     cab.set_nameplate("PolystnX v1.1.1-beta\nPCSX Rearmed r26");
 
     // As linhas na ordem em que `shelf::run` monta o painel: extras do
-    // DAT/RA, fatos do arquivo, e o bloco HLTB do jogo focado (Tekken 3,
+    // DAT, fatos do arquivo, e o bloco HLTB do jogo focado (Tekken 3,
     // SLUS-00402 — os tempos reais da tabela).
     let hltb_icon = 0x484C_5442;
     if let Ok(icon) = image::load_from_memory(polystnx_app::HLTB_ICON_PNG) {
@@ -61,17 +61,15 @@ fn main() -> anyhow::Result<()> {
             ("editora".to_string(), "Namco".to_string()),
             ("desenvolvedor".to_string(), "Namco".to_string()),
             ("gênero".to_string(), "Luta".to_string()),
-            ("conquistas".to_string(), "30 de 58 (52%)".to_string()),
             ("disco".to_string(), "438 MB".to_string()),
             ("tempo total".to_string(), "3h 20min".to_string()),
         ],
         section: PanelSection::Informacoes,
         scroll: 0,
         favorite: Some(false),
-        achievements: true,
-        achievements_reason: None,
+        create_poly: Some(false),
         manual_first_page: None,
-        award_img: None,
+        focus: None,
         igdb: None,
         hltb: Some(barras([
             ("história principal", 119),

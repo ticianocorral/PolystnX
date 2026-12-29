@@ -127,17 +127,14 @@ fn main() -> anyhow::Result<()> {
         cartridge_img: None,
         backcover_img: None,
         release: Some("1993".to_string()),
-        info: vec![
-            ("editora".to_string(), "Horta Games".to_string()),
-            ("conquistas".to_string(), "20 de 21 (95%)".to_string()),
-        ],
+        info: vec![("editora".to_string(), "Horta Games".to_string())],
         section: polystnx_platform::PanelSection::Informacoes,
         scroll: 0,
         favorite: Some(true),
-        achievements: true,
-        achievements_reason: None,
+        create_poly: Some(false),
         manual_first_page: None,
-        award_img: None,
+
+        focus: None,
 
         igdb: None,
         hltb,
@@ -174,8 +171,8 @@ fn main() -> anyhow::Result<()> {
             d.fill(bx + 1, 17, bw - 2, bh - 2, (30, 27, 24, 255));
             d.text(bx + 10, 22, 1, dim, "buscar...");
 
-            // Três prateleiras: recentes, todos, favoritos.
-            let rotulos = ["jogados recentemente", "todos os jogos", "favoritos"];
+            // Três prateleiras de jogos.
+            let rotulos = ["favoritos", "todos os jogos", ""];
             let fileiras: [&[usize]; 3] = [&[0, 1, 2, 3], &[4, 5, 6, 7, 8], &[0, 5]];
             let topo = 64;
             let passo = (sh - topo - 8) / 3;

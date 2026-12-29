@@ -175,7 +175,7 @@ fn main() -> anyhow::Result<()> {
 
     for (name, id) in [
         ("SAVE_RAM (memory card)", MEMORY_SAVE_RAM),
-        ("SYSTEM_RAM (conquistas)", MEMORY_SYSTEM_RAM),
+        ("SYSTEM_RAM", MEMORY_SYSTEM_RAM),
     ] {
         match core.memory(id) {
             Some(mem) if !mem.is_empty() => println!(

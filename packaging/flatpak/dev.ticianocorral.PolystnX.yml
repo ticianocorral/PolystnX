@@ -23,7 +23,7 @@ finish-args:
   - --socket=wayland
   # Áudio
   - --socket=pulseaudio
-  # Rede: download do núcleo, RetroAchievements e DAT (o self-update fica
+  # Rede: download do núcleo e DAT (o self-update fica
   # desligado dentro do Flatpak — quem atualiza é o Flatpak).
   - --share=network
   # Controles (SDL lê /dev/input e hidraw — não existe --device=udev)

@@ -141,6 +141,20 @@ pub enum UiEvent {
     /// "MC slot 1" do painel (ou na porta do card, com card encaixado ou
     /// não — trocar e ejetar vivem no card escolhido).
     OpenCards,
+    /// Na tela dos memory cards: criar um vazio, usar ou ejetar o escolhido,
+    /// renomear, e apagar em dois passos.
+    CardNew,
+    CardUse,
+    CardRename,
+    CardDelete,
+    CardDeleteConfirm,
+    CardDeleteCancel,
+    /// Trocar o print (`photo`) ou a anotação à mostra no painel pelo
+    /// fixado seguinte ou anterior.
+    PanelPinCycle {
+        photo: bool,
+        forward: bool,
+    },
     /// OPEN: abrir/fechar a tampa translúcida (sem desligar).
     ToggleLid,
     /// Clique no botão ANALOG da entrada 1 — alterna o modo do controle
@@ -150,7 +164,6 @@ pub enum UiEvent {
     MouseUp(i32, i32),
     /// Mouse movendo.
     MouseMove(i32, i32),
-    OpenAchievementsModal,
     /// Pause book: step the right page (the photo album) to an earlier/
     /// later print slot.
     NotePrev,
@@ -232,12 +245,16 @@ impl KeyMap {
         Keycode::from_name(name)
     }
 
-    /// Rebind a pad button; the previous key(s) for it are dropped.
-    pub fn bind_pad(&mut self, key_name: &str, button: PadButton) -> Result<(), String> {
+    /// Troca a tecla de um botão. Uma tecla por ação e uma ação por tecla: se
+    /// a tecla já era de outra ação, as duas **trocam** e ninguém fica sem
+    /// nada. Devolve a ação que mudou de tecla, se houve.
+    pub fn bind_pad(
+        &mut self,
+        key_name: &str,
+        button: PadButton,
+    ) -> Result<Option<PadButton>, String> {
         let k = Self::parse_key(key_name).ok_or_else(|| format!("unknown key {key_name:?}"))?;
-        self.pad.retain(|&(kk, bb)| kk != k && bb != button);
-        self.pad.push((k, button));
-        Ok(())
+        Ok(swap_bind(&mut self.pad, k, button))
     }
 
     /// `(action token, SDL key name)` for every current bind — for writing
@@ -252,81 +269,140 @@ impl KeyMap {
         v
     }
 
+    /// A tecla de um botão, se houver.
+    pub fn key_for(&self, b: PadButton) -> Option<Keycode> {
+        self.pad.iter().find(|&&(_, bb)| bb == b).map(|&(k, _)| k)
+    }
+
+    pub(crate) fn pairs(&self) -> &[(Keycode, PadButton)] {
+        &self.pad
+    }
+
     pub(crate) fn pad_for(&self, k: Keycode) -> Option<PadButton> {
         self.pad.iter().find(|&&(kk, _)| kk == k).map(|&(_, b)| b)
     }
 }
 
-/// Gamepad-button layout: which SDL gamepad button drives each SNES button —
-/// the gamepad counterpart of [`KeyMap`]. SDL's controller DB normalizes the
-/// button *names* across devices, but clones can still land a press in the
-/// wrong slot — so the layout is rebindable in the settings screen, same as
-/// the keyboard's, and persists in the config's `[gamepad]` section.
+/// Uma entrada física do gamepad: um botão do SDL ou um dos gatilhos, que
+/// ele trata como eixos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadInput {
+    Button(PadBtn),
+    LeftTrigger,
+    RightTrigger,
+}
+
+impl PadInput {
+    /// O nome gravado no `polystnx.cfg` (os do SDL: `"south"`, `"dpup"`,
+    /// `"lefttrigger"`, …).
+    pub fn name(self) -> String {
+        match self {
+            PadInput::Button(b) => b.string(),
+            PadInput::LeftTrigger => "lefttrigger".to_string(),
+            PadInput::RightTrigger => "righttrigger".to_string(),
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "lefttrigger" => Some(PadInput::LeftTrigger),
+            "righttrigger" => Some(PadInput::RightTrigger),
+            _ => PadBtn::from_string(name).map(PadInput::Button),
+        }
+    }
+}
+
+/// Que entrada do gamepad aciona cada botão do console — o par do
+/// [`KeyMap`], um por controle. O SDL normaliza os nomes entre fabricantes,
+/// mas um clone ainda pode trocar os botões de lugar, então o mapa se ajusta
+/// nas configurações e fica no `polystnx.cfg` (`[gamepad]` e `[gamepad2]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PadMap {
-    pad: Vec<(PadBtn, PadButton)>,
+    pad: Vec<(PadInput, PadButton)>,
 }
 
 impl PadMap {
-    /// The built-in layout (d-pad, B/A/Y/X on South/East/West/North, L/R on
-    /// the shoulders, select/start on back/start).
+    /// O de fábrica: cada botão no lugar dele no DualShock.
     pub fn defaults() -> Self {
-        let mut m = PadMap::default();
-        for (btn, b) in DEFAULT_PAD_MAP {
-            m.pad.push((btn, b));
+        Self {
+            pad: DEFAULT_PAD_MAP.to_vec(),
         }
-        m
     }
 
-    /// Rebind a SNES button to an SDL gamepad-button name (`"south"`,
-    /// `"dpad_up"`, …). One button per action and one action per button —
-    /// the previous pairs on either side are dropped, like [`KeyMap::bind_pad`].
-    pub fn bind(&mut self, button_name: &str, b: PadButton) -> Result<(), String> {
-        let Some(btn) = PadBtn::from_string(button_name) else {
-            return Err(format!("unknown gamepad button {button_name:?}"));
+    /// Troca a entrada de um botão, pelo nome dela. Uma entrada já usada
+    /// troca de lugar, como em [`KeyMap::bind_pad`].
+    pub fn bind(&mut self, name: &str, b: PadButton) -> Result<Option<PadButton>, String> {
+        let Some(input) = PadInput::parse(name) else {
+            return Err(format!("unknown gamepad button {name:?}"));
         };
-        self.pad.retain(|&(bb, pb)| bb != btn && pb != b);
-        self.pad.push((btn, b));
-        Ok(())
+        Ok(swap_bind(&mut self.pad, input, b))
     }
 
-    /// `(action token, SDL gamepad button name)` for every SNES button, in
-    /// libretro order — the settings rows' and the config file's source.
-    /// An unbound action comes back with an empty name.
+    /// A entrada que aciona o botão, se houver.
+    pub fn input_for(&self, b: PadButton) -> Option<PadInput> {
+        self.pad.iter().find(|&&(_, pb)| pb == b).map(|&(i, _)| i)
+    }
+
+    /// `(ação, nome da entrada)` de todos os botões, na ordem do libretro —
+    /// o que vai para o arquivo de configuração.
     pub fn describe(&self) -> Vec<(String, String)> {
         PadButton::ALL
             .iter()
             .map(|&b| {
-                let name = self
-                    .pad
-                    .iter()
-                    .find(|&&(_, pb)| pb == b)
-                    .map(|&(bb, _)| bb.string())
-                    .unwrap_or_default();
+                let name = self.input_for(b).map(PadInput::name).unwrap_or_default();
                 (b.token().to_string(), name)
             })
             .collect()
     }
 
-    pub(crate) fn pairs(&self) -> &[(PadBtn, PadButton)] {
+    pub(crate) fn pairs(&self) -> &[(PadInput, PadButton)] {
         &self.pad
     }
 }
 
-/// The factory layout every X-input-style pad ships with.
-const DEFAULT_PAD_MAP: [(PadBtn, PadButton); 12] = [
-    (PadBtn::DPadUp, PadButton::Up),
-    (PadBtn::DPadDown, PadButton::Down),
-    (PadBtn::DPadLeft, PadButton::Left),
-    (PadBtn::DPadRight, PadButton::Right),
-    (PadBtn::South, PadButton::B),
-    (PadBtn::East, PadButton::A),
-    (PadBtn::West, PadButton::Y),
-    (PadBtn::North, PadButton::X),
-    (PadBtn::LeftShoulder, PadButton::L),
-    (PadBtn::RightShoulder, PadButton::R),
-    (PadBtn::Back, PadButton::Select),
-    (PadBtn::Start, PadButton::Start),
+/// Liga `input` a `b` numa tabela um para um. Se `input` já era de outra
+/// ação, ela herda a entrada anterior de `b` (ou fica sem, se `b` não tinha
+/// nenhuma). Devolve a ação que mudou.
+fn swap_bind<T: Copy + PartialEq>(
+    pairs: &mut Vec<(T, PadButton)>,
+    input: T,
+    b: PadButton,
+) -> Option<PadButton> {
+    let previous = pairs.iter().find(|&&(_, pb)| pb == b).map(|&(i, _)| i);
+    if previous == Some(input) {
+        return None;
+    }
+    pairs.retain(|&(_, pb)| pb != b);
+    let mut moved = None;
+    if let Some(at) = pairs.iter().position(|&(i, _)| i == input) {
+        let other = pairs[at].1;
+        moved = Some(other);
+        match previous {
+            Some(prev) => pairs[at] = (prev, other),
+            None => {
+                pairs.remove(at);
+            }
+        }
+    }
+    pairs.push((input, b));
+    moved
+}
+
+const DEFAULT_PAD_MAP: [(PadInput, PadButton); 14] = [
+    (PadInput::Button(PadBtn::DPadUp), PadButton::Up),
+    (PadInput::Button(PadBtn::DPadDown), PadButton::Down),
+    (PadInput::Button(PadBtn::DPadLeft), PadButton::Left),
+    (PadInput::Button(PadBtn::DPadRight), PadButton::Right),
+    (PadInput::Button(PadBtn::South), PadButton::B),
+    (PadInput::Button(PadBtn::East), PadButton::A),
+    (PadInput::Button(PadBtn::West), PadButton::Y),
+    (PadInput::Button(PadBtn::North), PadButton::X),
+    (PadInput::Button(PadBtn::LeftShoulder), PadButton::L),
+    (PadInput::Button(PadBtn::RightShoulder), PadButton::R),
+    (PadInput::LeftTrigger, PadButton::L2),
+    (PadInput::RightTrigger, PadButton::R2),
+    (PadInput::Button(PadBtn::Back), PadButton::Select),
+    (PadInput::Button(PadBtn::Start), PadButton::Start),
 ];
 
 /// Per-frame button + analog state. Filled by `Platform::poll`. Keyboard
@@ -378,5 +454,33 @@ impl Input {
     pub(crate) fn clear_pads(&mut self) {
         self.pads = [[false; 14]; MAX_PORTS];
         self.sticks = [[(0, 0); 2]; MAX_PORTS];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taking_a_button_swaps_and_leaves_nobody_empty() {
+        let mut m = PadMap::defaults();
+        assert_eq!(m.bind("lefttrigger", PadButton::B), Ok(Some(PadButton::L2)));
+        assert_eq!(m.input_for(PadButton::B), Some(PadInput::LeftTrigger));
+        let south = PadInput::Button(PadBtn::South);
+        assert_eq!(m.input_for(PadButton::L2), Some(south));
+        assert_eq!(m.bind("lefttrigger", PadButton::B), Ok(None));
+        assert_eq!(m.describe().len(), 14);
+        assert!(m.describe().iter().all(|(_, n)| !n.is_empty()));
+
+        let mut k = KeyMap::defaults();
+        assert_eq!(k.bind_pad("X", PadButton::B), Ok(Some(PadButton::A)));
+        assert_eq!(k.key_for(PadButton::A), Some(Keycode::Z));
+    }
+
+    #[test]
+    fn every_default_input_survives_its_name() {
+        for (input, _) in DEFAULT_PAD_MAP {
+            assert_eq!(PadInput::parse(&input.name()), Some(input));
+        }
     }
 }

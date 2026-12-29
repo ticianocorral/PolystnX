@@ -1,630 +1,343 @@
-//! Gabinete: pause (extraído de `cabinet.rs`, sem mudança de comportamento).
+//! O caderno aberto sobre o jogo escurecido: anotações na página da
+//! esquerda, prints na da direita. Chapado, numa área de 828×650.
 
+use super::kit::*;
+use super::ui_font::Ui;
 use super::*;
+use crate::tr;
 
-/// Where the pause book's two pages sit: a symmetric spread with a spine gap
-/// between them, margins all round. Not tied to the tube's geometry — this
-/// screen replaces the whole window (plan §3.2/§3.4).
-pub(super) fn pause_pages(out_w: u32, out_h: u32) -> (Rect, Rect) {
-    let margin = (out_w as f32 * PAUSE_MARGIN) as i32;
-    let gap = (out_w as f32 * PAUSE_GAP) as i32;
-    let top = (out_h as f32 * PAUSE_TOP) as i32;
-    let page_w = ((out_w as i32 - 2 * margin - gap) / 2).max(32) as u32;
-    let page_h = (out_h as i32 - 2 * top).max(32) as u32;
-    let left = Rect::new(margin, top, page_w, page_h);
-    let right = Rect::new(margin + page_w as i32 + gap, top, page_w, page_h);
-    (left, right)
+const PAPER: Rgb = hex(0xf3ecda);
+const DARK: Rgb = hex(0x3b342a);
+const RED: Rgb = hex(0xc0281b);
+const INK: Rgb = hex(0x2c261e);
+const SOFT: Rgb = hex(0x8a7f68);
+const RULE: Rgb = hex(0xd6cdb6);
+const PEN_BLUE: Rgb = hex(0x233a7a);
+const PITCH: f32 = 28.0;
+
+/// O livro, o meio dele e as margens das páginas.
+const BOOK: Box4 = (44.0, 46.0, 740.0, 520.0);
+const FOLD_X: f32 = BOOK.0 + 370.0;
+const TOP: f32 = BOOK.1 + 30.0;
+const BOTTOM: f32 = BOOK.1 + BOOK.3 - 22.0;
+const PAGE_W: f32 = 308.0;
+
+/// Um botão do caderno: apagado, normal (contorno de tinta) ou cheio (o
+/// "Desafixar" de algo fixado e o "Salvar").
+#[derive(Clone, Copy, PartialEq)]
+enum Ink {
+    Off,
+    On,
+    Full,
 }
 
-/// Draw the pause book: left page is the notebook's status (how many pages
-/// captured so far, or a hint if there are none), right page is the most
-/// recent capture, full-size, plus two clickable buttons below the pages —
-/// "Continuar" (resume) and "Avancar quadro" (step one frame, plan revision:
-/// mouse/gamepad only, no keyboard). `None` (shouldn't happen — always set
-/// before `present_pause`/`capture_pause_bmp` are called) draws nothing and
-/// returns no buttons.
-pub(super) fn draw_pause_book(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    images: &HashMap<u64, ImgTex>,
-    pause: Option<&PauseNote>,
-    out_w: u32,
-    out_h: u32,
-) -> Vec<(PanelButton, Rect)> {
-    canvas.set_draw_color(Color::RGB(CABINET.0, CABINET.1, CABINET.2));
-    let _ = canvas.fill_rect(Rect::new(0, 0, out_w, out_h));
-    let Some(pause) = pause else {
-        return Vec::new();
-    };
-
-    let (left, right) = pause_pages(out_w, out_h);
-    for page in [left, right] {
-        canvas.set_draw_color(Color::RGB(PANEL_BG.0, PANEL_BG.1, PANEL_BG.2));
-        let _ = canvas.fill_rect(page);
+fn on(yes: bool) -> Ink {
+    if yes {
+        Ink::On
+    } else {
+        Ink::Off
     }
+}
 
-    let pad = 24i32;
-    let lx = left.x() + pad;
-    let ly = left.y() + pad;
-    let lw = left.width().saturating_sub(pad as u32 * 2);
-    let btn_h = (GLYPH_H + 10) as i32;
+/// Os botões do pé de uma página: 30 de altura, 8 entre eles, quebrando de
+/// linha quando não cabem; o bloco termina em [`BOTTOM`]. Devolve o topo.
+fn page_buttons(
+    p: &mut Pen,
+    x: f32,
+    btns: &[(PanelButton, &str, Ink)],
+    out: &mut Vec<(PanelButton, Rect)>,
+) -> f32 {
+    const H: f32 = 30.0;
+    const GAP: f32 = 8.0;
+    let st = Ui::new(12.0, INK).semi();
+    let mut at: Vec<(f32, usize, f32)> = Vec::new();
+    let (mut bx, mut row) = (0.0, 0usize);
+    for (_, label, _) in btns {
+        let bw = p.measure(st, label) + 18.0;
+        if bx > 0.0 && bx + bw > PAGE_W + 0.5 {
+            bx = 0.0;
+            row += 1;
+        }
+        at.push((bx, row, bw));
+        bx += bw + GAP;
+    }
+    let top = BOTTOM - (row + 1) as f32 * H - row as f32 * GAP;
+    for ((kind, label, ink), (bx, row, bw)) in btns.iter().zip(at) {
+        let b = (x + bx, top + row as f32 * (H + GAP), bw, H);
+        let (edge, fill, text) = match ink {
+            Ink::Off => (hex(0xc8bea6), PAPER, hex(0xa99f88)),
+            Ink::On => (DARK, PAPER, INK),
+            Ink::Full => (DARK, DARK, PAPER),
+        };
+        p.border(b, 6.0, 1.5, edge, fill);
+        let st = Ui { color: text, ..st };
+        p.center(b.0 + bw / 2.0, b.1 + H / 2.0, st, label);
+        // Apagado não age: nem entra na lista de cliques.
+        if *ink != Ink::Off {
+            out.push((*kind, p.hit(b)));
+        }
+    }
+    top
+}
+
+/// O alfinete vermelho, com o brilho em cima à esquerda.
+fn red_pin(p: &mut Pen, x: f32, y: f32) {
+    p.shadow((x, y, 16.0, 16.0), 8.0, 2.0, 3.0, 18);
+    p.disc(x + 8.0, y + 8.0, 8.0, RED);
+    p.disc(x + 7.2, y + 7.2, 5.2, hex(0xe85a4c));
+    p.disc(x + 6.3, y + 6.3, 2.8, hex(0xff7a6b));
+}
+
+/// O papel pautado na caixa `b`, com o texto à caneta azul. Uma
+/// nota maior que a página mostra o começo — ou o fim, ao escrever.
+fn ruled(p: &mut Pen, b: Box4, text: &str, c: Rgb, tail: bool) {
+    let (x, top, w, h) = b;
+    let rows = (h / PITCH).floor().max(1.0) as usize;
+    for i in 0..rows {
+        p.rule(x, top + 23.0 + PITCH * i as f32, w, RULE);
+    }
+    let st = Ui::new(17.0, c).italic();
+    let mut lines: Vec<String> = Vec::new();
+    for para in text.split('\n') {
+        let wrapped = p.wrap(st, para, w);
+        if wrapped.is_empty() {
+            lines.push(String::new());
+        }
+        lines.extend(wrapped);
+    }
+    if lines.len() > rows {
+        if tail {
+            lines.drain(..lines.len() - rows);
+        } else {
+            lines.truncate(rows);
+            if let Some(last) = lines.last_mut() {
+                *last = p.ellipsize(st, &format!("{last}…"), w);
+            }
+        }
+    }
+    for (i, line) in lines.iter().enumerate() {
+        p.mid(x, top + PITCH * i as f32 + 14.0, st, line);
+    }
+}
+
+/// O rótulo em versal de uma página, com o carimbo FIXADO ao lado.
+fn page_caption(p: &mut Pen, x: f32, y: f32, text: &str, pinned: bool) {
+    let st = Ui::new(11.0, SOFT).bold().track(0.16);
+    let mid = y + if pinned { 8.5 } else { st.line_h() / 2.0 };
+    let w = p.mid(x, mid, st, text);
+    if pinned {
+        let st = Ui::new(10.0, RED).bold().track(0.14);
+        let sw = p.measure(st, tr!("PINNED", "FIXADO")) + 15.0;
+        let b = (x + w + 8.0, mid - 8.5, sw, 17.0);
+        p.border(b, 4.0, 1.5, RED, PAPER);
+        p.center(b.0 + sw / 2.0, mid, st, tr!("PINNED", "FIXADO"));
+    }
+}
+
+/// O caderno aberto. Devolve os botões.
+pub(super) fn draw_pause_book(p: &mut Pen, pause: &PauseNote) -> Vec<(PanelButton, Rect)> {
+    let (_, by, _, bh) = BOOK;
+    p.shadow(BOOK, 8.0, 24.0, 20.0, 20);
+    p.rr(BOOK, 8.0, PAPER);
+    // A lombada: as duas páginas escurecem para o meio.
+    for i in 0..16 {
+        let t = 1.0 - i as f32 / 16.0;
+        let a = (64.0 * t * t) as u8;
+        p.rra((FOLD_X - 1.0 - i as f32, by, 1.0, bh), 0.0, (0, 0, 0), a);
+        p.rra((FOLD_X + i as f32, by, 1.0, bh), 0.0, (0, 0, 0), a);
+    }
     let mut buttons = Vec::new();
+    left_page(p, pause, &mut buttons);
+    right_page(p, pause, &mut buttons);
+    if pause.draft.is_none() {
+        let back = p.accent(
+            (289.0, 586.0, 250.0, 40.0),
+            tr!("Back to game", "Voltar ao jogo"),
+            "B",
+        );
+        buttons.push((PanelButton::PauseContinue, back));
+    }
+    buttons
+}
 
-    let mut cy = draw_text_wrapped_absolute(
-        canvas,
-        font,
-        lx,
-        ly,
-        lw,
-        TextStyle::new(2.0, PANEL_TEXT),
-        &pause.title,
-    );
-    cy += 16;
+fn left_page(p: &mut Pen, pause: &PauseNote, buttons: &mut Vec<(PanelButton, Rect)>) {
+    let x = BOOK.0 + 34.0;
+    let st = Ui::new(26.0, INK).semi().italic();
+    let title = p.ellipsize(st, &pause.title, PAGE_W - 24.0);
+    p.text(x, TOP, st, &title);
+    let cap_y = TOP + 44.0;
+    let count = Ui::new(12.0, SOFT);
+    let count_h = count.line_h();
 
     if let Some(draft) = &pause.draft {
-        // Editing mode (plan revision: either the free-text note or a
-        // slot's caption, `draft_heading` says which): the rest of the left
-        // page becomes a live text editor — Continuar/Avancar quadro (below
-        // both pages) and the cheats list are hidden until the draft is
-        // saved/cancelled, so there's nothing to accidentally lose by
-        // clicking.
-        draw_text_absolute(
-            canvas,
-            font,
-            lx,
-            cy,
-            TextStyle::new(1.0, PANEL_DIM),
-            &pause.draft_heading,
-            usize::MAX,
-        );
-        cy += GLYPH_H as i32 + 8;
-        cy = draw_text_wrapped_absolute(
-            canvas,
-            font,
-            lx,
-            cy,
-            lw,
-            TextStyle::new(1.0, PANEL_TEXT),
-            &format!("{draft}_"),
-        );
-        cy += 8;
-        draw_text_absolute(
-            canvas,
-            font,
-            lx,
-            cy,
-            TextStyle::new(1.0, PANEL_DIM),
-            &format!("{}/{}", draft.chars().count(), pause.draft_limit),
-            usize::MAX,
-        );
-
-        let cancel_y = left.bottom() - pad - btn_h;
-        let save_y = cancel_y - btn_h - 6;
-        let save_btn = Rect::new(lx, save_y, lw, btn_h as u32);
-        let cancel_btn = Rect::new(lx, cancel_y, lw, btn_h as u32);
-        buttons.push((
-            PanelButton::PauseDraftSave,
-            draw_button(canvas, font, save_btn, "Salvar", true),
-        ));
-        buttons.push((
-            PanelButton::PauseDraftCancel,
-            draw_button(canvas, font, cancel_btn, "Cancelar", true),
-        ));
-    } else {
-        // Left page: a text-note slot viewer (plan revision — mirrors the
-        // right page's photo album layout almost exactly, bottom-up: pin/
-        // delete row, write row, nav row, then the info line, then
-        // whatever's left for the content itself).
-        draw_text_absolute(
-            canvas,
-            font,
-            lx,
-            cy,
-            TextStyle::new(1.0, PANEL_DIM),
-            "anotações",
-            usize::MAX,
-        );
-        cy += GLYPH_H as i32 + 8;
-
-        let pin_del_y = left.bottom() - pad - btn_h;
-        let write_y = pin_del_y - 6 - btn_h;
-        let nav_y = write_y - 6 - btn_h;
-        let info_y = nav_y - 6 - (GLYPH_H as i32 + 6);
-
-        match &pause.text_content {
-            Some(text) => {
-                draw_text_wrapped_absolute(
-                    canvas,
-                    font,
-                    lx,
-                    cy,
-                    lw,
-                    TextStyle::new(1.0, PANEL_TEXT),
-                    text,
-                );
-            }
-            None => {
-                draw_text_absolute(
-                    canvas,
-                    font,
-                    lx,
-                    cy,
-                    TextStyle::new(1.0, PANEL_DIM),
-                    "slot vazio",
-                    usize::MAX,
-                );
-            }
+        // "editando anotação (deixe vazio…)": o rótulo em versal e a
+        // explicação embaixo.
+        let (head, hint) = pause
+            .draft_heading
+            .split_once(" (")
+            .map(|(h, t)| (h, t.trim_end_matches(')')))
+            .unwrap_or((&pause.draft_heading, ""));
+        page_caption(p, x, cap_y, &head.to_uppercase(), false);
+        let mut top = cap_y + 16.0;
+        for line in p.wrap(count.italic(), hint, PAGE_W) {
+            p.text(x, top, count.italic(), &line);
+            top += count_h;
         }
-
-        let info = format!(
-            "{}/{}{}",
-            pause.text_page + 1,
-            pause.captures,
-            if pause.text_pinned { " (fixado)" } else { "" }
-        );
-        draw_text_absolute(
-            canvas,
-            font,
-            lx,
-            info_y,
-            TextStyle::new(1.0, PANEL_DIM),
-            &info,
-            usize::MAX,
-        );
-
-        let half = (lw / 2).saturating_sub(4);
-        let prev_btn = Rect::new(lx, nav_y, half, btn_h as u32);
-        let next_btn = Rect::new(lx + half as i32 + 8, nav_y, half, btn_h as u32);
-        buttons.push((
-            PanelButton::PauseTextPrev,
-            draw_button(canvas, font, prev_btn, "< anterior", pause.text_page > 0),
-        ));
-        buttons.push((
-            PanelButton::PauseTextNext,
-            draw_button(
-                canvas,
-                font,
-                next_btn,
-                "próxima >",
-                pause.text_page + 1 < pause.captures,
+        let btns = [
+            (
+                PanelButton::PauseDraftSave,
+                tr!("Save", "Salvar"),
+                Ink::Full,
             ),
-        ));
-
-        let write_btn = Rect::new(lx, write_y, lw, btn_h as u32);
-        buttons.push((
-            PanelButton::PauseWrite,
-            draw_button(
-                canvas,
-                font,
-                write_btn,
-                if pause.text_content.is_some() {
-                    "Editar"
-                } else {
-                    "Escrever"
-                },
-                !pause.text_pinned,
+            (
+                PanelButton::PauseDraftCancel,
+                tr!("Cancel", "Cancelar"),
+                Ink::On,
             ),
-        ));
-
-        let pin_btn = Rect::new(lx, pin_del_y, half, btn_h as u32);
-        let del_btn = Rect::new(lx + half as i32 + 8, pin_del_y, half, btn_h as u32);
-        buttons.push((
-            PanelButton::PauseTextPin,
-            draw_button(
-                canvas,
-                font,
-                pin_btn,
-                if pause.text_pinned { "Fixado" } else { "Fixar" },
-                true,
-            ),
-        ));
-        buttons.push((
-            PanelButton::PauseTextDelete,
-            draw_button(
-                canvas,
-                font,
-                del_btn,
-                "Apagar",
-                pause.text_content.is_some() && !pause.text_pinned,
-            ),
-        ));
+        ];
+        let foot = page_buttons(p, x, &btns, buttons) - 6.0 - count_h;
+        let n = format!("{} / {}", draft.chars().count(), pause.draft_limit);
+        p.text(x, foot, count, &n);
+        let top = top + 10.0;
+        let paper = (x, top, PAGE_W, foot - 14.0 - top);
+        ruled(p, paper, &format!("{draft}_"), PEN_BLUE, true);
+        return;
     }
 
-    // Right page: the selected slot's image, a pin/caption row, and
-    // pagination through all 15 (plan revision — used to always show just
-    // the latest, no pinning or naming).
-    let rx = right.x() + pad;
-    let ry = right.y() + pad;
-    let rw = right.width().saturating_sub(pad as u32 * 2);
-    // Bottom-up: pin/rename row, then Prev/Next, then the info line(s) —
-    // always reserved (whether or not there's a caption) so the image's
-    // height doesn't jump around as captions come and go.
-    let pin_y = right.bottom() - pad - btn_h;
-    let nav_y = pin_y - 6 - btn_h;
-    let label_y = nav_y - 6 - (GLYPH_H as i32 + 4);
-    let info_y = label_y - (GLYPH_H as i32 + 6);
-    let img_h = (info_y - ry).max(0) as u32;
-
-    if pause.has_thumb {
-        draw_image_absolute(canvas, images, PAUSE_THUMB_IMG, rx, ry, rw, img_h);
+    let pinned = pause.text_pinned;
+    let content = pause.text_content.as_deref();
+    let has = content.is_some();
+    if pinned {
+        red_pin(p, FOLD_X - 42.0, BOOK.1 + 26.0);
+    }
+    page_caption(p, x, cap_y, tr!("NOTES", "ANOTAÇÕES"), pinned);
+    let next = pause.text_page + 1 < pause.captures;
+    let write = if has {
+        tr!("Edit", "Editar")
     } else {
-        draw_text_absolute(
-            canvas,
-            font,
-            rx,
-            ry,
-            TextStyle::new(1.0, PANEL_DIM),
-            "slot vazio",
-            usize::MAX,
-        );
-    }
-
-    let info = format!(
-        "{}/{}{}",
-        pause.page + 1,
-        pause.captures,
-        if pause.pinned { " (fixado)" } else { "" }
-    );
-    draw_text_absolute(
-        canvas,
-        font,
-        rx,
-        info_y,
-        TextStyle::new(1.0, PANEL_DIM),
-        &info,
-        usize::MAX,
-    );
-    if !pause.slot_label.is_empty() {
-        draw_text_absolute(
-            canvas,
-            font,
-            rx,
-            label_y,
-            TextStyle::new(1.0, PANEL_TEXT),
-            &pause.slot_label,
-            usize::MAX,
-        );
-    }
-
-    let half = (rw / 2).saturating_sub(4);
-    let prev_btn = Rect::new(rx, nav_y, half, btn_h as u32);
-    let next_btn = Rect::new(rx + half as i32 + 8, nav_y, half, btn_h as u32);
-    buttons.push((
-        PanelButton::PauseNotePrev,
-        draw_button(canvas, font, prev_btn, "< anterior", pause.page > 0),
-    ));
-    buttons.push((
-        PanelButton::PauseNoteNext,
-        draw_button(
-            canvas,
-            font,
-            next_btn,
-            "próxima >",
-            pause.page + 1 < pause.captures,
+        tr!("Write", "Escrever")
+    };
+    let btns = [
+        (
+            PanelButton::PauseTextPrev,
+            tr!("‹ prev", "‹ anterior"),
+            on(pause.text_page > 0),
         ),
-    ));
-
-    let pin_btn = Rect::new(rx, pin_y, half, btn_h as u32);
-    let name_btn = Rect::new(rx + half as i32 + 8, pin_y, half, btn_h as u32);
-    buttons.push((
-        PanelButton::PauseNotePin,
-        draw_button(
-            canvas,
-            font,
-            pin_btn,
-            if pause.pinned { "Fixado" } else { "Fixar" },
-            true,
+        (
+            PanelButton::PauseTextNext,
+            tr!("next ›", "próxima ›"),
+            on(next),
         ),
-    ));
-    buttons.push((
-        PanelButton::PauseNoteName,
-        draw_button(
-            canvas,
-            font,
-            name_btn,
-            if pause.slot_label.is_empty() {
-                "Nomear print"
-            } else {
-                "Renomear"
-            },
-            true,
+        (PanelButton::PauseWrite, write, on(!pinned)),
+        pin_button(PanelButton::PauseTextPin, pinned, has),
+        (
+            PanelButton::PauseTextDelete,
+            tr!("Delete", "Apagar"),
+            on(has && !pinned),
         ),
-    ));
-
-    // Button below both pages, in the same margin band above them
-    // (`pause_pages` leaves a symmetric top/bottom gap of `PAUSE_TOP`) —
-    // hidden while writing (commit/cancel the draft first). Spans both pages
-    // (plan revision: used to split this band with "Avancar quadro", a
-    // dev-only frame-step nobody reached through the actual UI — removed,
-    // so the one real action left gets the whole width).
-    if pause.draft.is_none() {
-        let band = (out_h as f32 * PAUSE_TOP) as i32;
-        let bottom_btn_h = (GLYPH_H + 12) as i32;
-        let btn_y = out_h as i32 - band + (band - bottom_btn_h).max(0) / 2;
-        let continue_btn = Rect::new(
-            left.x(),
-            btn_y,
-            (right.right() - left.x()).max(0) as u32,
-            bottom_btn_h as u32,
-        );
-        buttons.push((
-            PanelButton::PauseContinue,
-            draw_button(canvas, font, continue_btn, "Continuar", true),
-        ));
-    }
-
-    buttons
+    ];
+    let foot = page_buttons(p, x, &btns, buttons) - 6.0 - count_h;
+    let n = format!("{} / {}", pause.text_page + 1, pause.captures.max(1));
+    p.text(x, foot, count, &n);
+    let (text, c) = match content {
+        Some(t) => (t, PEN_BLUE),
+        None => (tr!("empty slot", "slot vazio"), SOFT),
+    };
+    let top = cap_y + if pinned { 27.0 } else { 24.0 };
+    ruled(p, (x, top, PAGE_W, foot - 14.0 - top), text, c, false);
 }
 
-/// Draw the modal dialog: a single centered card on a plain background,
-/// replacing the whole window like the pause book does (plan revision) but
-/// much lighter — a title, then either a grid of clickable slot rows (two
-/// columns once there are more than a handful, so the 15 print slots don't
-/// make the card comically tall) plus a Cancel button, or — once a print's
-/// slot is picked — a text field (name it) with Confirm/Cancel. `None`
-/// (shouldn't happen — always set before `present_modal`/`capture_modal_bmp`
-/// are called) draws nothing and returns no buttons.
-pub(super) fn draw_modal(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    modal: Option<&ModalInfo>,
-    area: Rect,
-) -> Vec<(PanelButton, Rect)> {
-    let out_w = area.width();
-    let out_h = area.height();
-    // O dialog mora DENTRO DA TV (plan revision): um véu escuro translúcido
-    // sobre a imagem corrente — a cena por baixo (estática ou o jogo) segue
-    // visível e a interface (gabinete, painel) NÃO é tocada: quem desenha a
-    // cena é o chamador (present_modal redesenha tudo antes).
-    fill_rect_rgba(canvas, (0, 0, 0, 120), area);
-    let Some(modal) = modal else {
-        return Vec::new();
-    };
-
-    let pad = 24i32;
-    let btn_h = (GLYPH_H + 10) as i32;
-    // Modal de cards (linhas com ícone): linhas mais altas — o quadrado do
-    // ícone manda na altura.
-    let icon_rows = modal.rows.iter().any(|r| r.icon.is_some());
-    let row_h = if icon_rows { 44 } else { (GLYPH_H + 6) as i32 };
-    let whole = area;
-    let mut buttons = Vec::new();
-
-    // Naming step: the row grid is replaced by a text field, same card width
-    // either way so the dialog doesn't visibly jump size between steps.
-    let card_w = 460u32.min(out_w.saturating_sub(80));
-    if let Some(draft) = &modal.draft {
-        let card_h = pad as u32 * 2 + GLYPH_H + 8 + GLYPH_H * 2 + 12 + btn_h as u32;
-        let card = centered_in(whole, card_w, card_h);
-        canvas.set_draw_color(Color::RGB(PANEL_BG.0, PANEL_BG.1, PANEL_BG.2));
-        let _ = canvas.fill_rect(card);
-
-        let x = card.x() + pad;
-        let inner_w = card.width().saturating_sub(pad as u32 * 2);
-        let mut cy = card.y() + pad;
-        cy = draw_text_wrapped_absolute(
-            canvas,
-            font,
-            x,
-            cy,
-            inner_w,
-            TextStyle::new(1.0, PANEL_DIM),
-            &modal.draft_heading,
-        );
-        cy += 8;
-        draw_text_absolute(
-            canvas,
-            font,
-            x,
-            cy,
-            TextStyle::new(2.0, PANEL_TEXT),
-            draft,
-            usize::MAX,
-        );
-        let counter = format!("{}/{}", draft.chars().count(), modal.draft_limit);
-        let counter_w = (GLYPH_W as i32) * counter.chars().count() as i32;
-        draw_text_absolute(
-            canvas,
-            font,
-            card.right() - pad - counter_w,
-            cy,
-            TextStyle::new(1.0, PANEL_DIM),
-            &counter,
-            usize::MAX,
-        );
-        cy += GLYPH_H as i32 * 2 + 12;
-
-        let gap = 12i32;
-        let half_w = ((inner_w as i32 - gap) / 2).max(1) as u32;
-        let confirm = Rect::new(x, cy, half_w, btn_h as u32);
-        let cancel = Rect::new(x + half_w as i32 + gap, cy, half_w, btn_h as u32);
-        buttons.push((
-            PanelButton::ModalConfirm,
-            draw_button(canvas, font, confirm, "Salvar", true),
-        ));
-        buttons.push((
-            PanelButton::ModalCancel,
-            draw_button(canvas, font, cancel, "Cancelar", true),
-        ));
-        return buttons;
+fn pin_button(kind: PanelButton, pinned: bool, has: bool) -> (PanelButton, &'static str, Ink) {
+    if pinned {
+        (kind, tr!("Unpin", "Desafixar"), Ink::Full)
+    } else {
+        (kind, tr!("Pin", "Fixar"), on(has))
     }
+}
 
-    // Row-picking step: every row takes part, keeping its own index
-    // (`ModalSlot(i)`).
-    let visible: Vec<usize> = (0..modal.rows.len()).collect();
+fn right_page(p: &mut Pen, pause: &PauseNote, buttons: &mut Vec<(PanelButton, Rect)>) {
+    const TILT: f32 = 2.0;
+    let x = FOLD_X + 28.0;
+    page_caption(p, x, TOP, tr!("SCREENSHOTS", "PRINTS"), pause.pinned);
 
-    let cols = if visible.len() > 8 { 2usize } else { 1usize };
-    let rows_per_col = visible.len().div_ceil(cols).max(1);
-    let col_gap = 16i32;
-    // Wide enough for the longest label in the *unfiltered* list (so
-    // narrowing a search doesn't make the card leap wider/narrower every
-    // keystroke), but never so wide it'd spill past the window — whatever
-    // doesn't fit even then still clips with an ellipsis (`draw_button`),
-    // this is just about not truncating the common case. Floors at 200 to
-    // keep Save/Load/Print (short "Slot N" labels) exactly as wide as
-    // before this revision.
-    let longest_label = modal
-        .rows
-        .iter()
-        .map(|r| r.label.chars().count())
-        .max()
-        .unwrap_or(0) as u32;
-    let desired_col_w = (longest_label + 2) * GLYPH_W + 12 + if icon_rows { 44 } else { 0 };
-    let max_col_w = ((out_w.saturating_sub(160))
-        .saturating_sub(col_gap as u32 * (cols as u32 - 1))
-        / cols as u32)
-        .max(120);
-    let col_w = desired_col_w.max(200).min(max_col_w);
-    let card_w =
-        card_w.max(pad as u32 * 2 + col_w * cols as u32 + col_gap as u32 * (cols as u32 - 1));
-    let card_w = card_w.min(out_w.saturating_sub(40));
-
-    // How many rows fit without any scroll UI eating into the budget —
-    // matches every dialog that's had room to just show everything so far
-    // (save/load's 10, print's 15). Only once a list (the Cheats modal, for
-    // a database-heavy game) overflows even a generous card does scrolling
-    // — and the two extra rows it costs — enter the picture at all.
-    let max_card_h = out_h.saturating_sub(40);
-    let fixed_overhead = pad as u32 * 2 + GLYPH_H + 16 + 12 + btn_h as u32;
-    let budget_no_scroll = max_card_h.saturating_sub(fixed_overhead) as i32;
-    let rows_that_fit = (budget_no_scroll / row_h).max(1) as usize;
-    let scrollable = !visible.is_empty() && rows_per_col > rows_that_fit;
-    let visible_rows = if scrollable {
-        let scroll_ui_h = (btn_h + 8) * 2;
-        let budget = budget_no_scroll - scroll_ui_h;
-        (budget / row_h).max(1) as usize
-    } else {
-        rows_per_col
-    };
-    let scroll = if scrollable {
-        modal.scroll.min(rows_per_col - visible_rows)
-    } else {
-        0
-    };
-
-    let extra_h = if scrollable {
-        ((btn_h + 8) * 2) as u32
-    } else {
-        0
-    };
-    let card_h = fixed_overhead + extra_h + visible_rows as u32 * row_h as u32;
-    let card = centered_in(whole, card_w, card_h.min(max_card_h));
-    canvas.set_draw_color(Color::RGB(PANEL_BG.0, PANEL_BG.1, PANEL_BG.2));
-    let _ = canvas.fill_rect(card);
-
-    let x = card.x() + pad;
-    let inner_w = card.width().saturating_sub(pad as u32 * 2);
-    let mut cy = card.y() + pad;
-    draw_text_absolute(
-        canvas,
-        font,
-        x,
-        cy,
-        TextStyle::new(2.0, PANEL_TEXT),
-        &modal.title,
-        usize::MAX,
-    );
-    if scrollable {
-        // Same "counter next to a scale-2 heading" placement the naming
-        // step's char counter already uses, just against the title instead
-        // of a draft's text — no extra row spent on it. Reflects the
-        // *filtered* count when a search and/or the on/off filter is
-        // active, so "3/1209" (say) reads as "these 3 are what matched",
-        // not a bound on the game's real cheat count.
-        let counter = if visible.is_empty() {
-            "0".to_string()
-        } else {
-            format!(
-                "{}-{}/{}",
-                scroll + 1,
-                (scroll + visible_rows).min(rows_per_col),
-                rows_per_col
-            )
-        };
-        let counter_w = (GLYPH_W as i32) * counter.chars().count() as i32;
-        draw_text_absolute(
-            canvas,
-            font,
-            card.right() - pad - counter_w,
-            cy,
-            TextStyle::new(1.0, PANEL_DIM),
-            &counter,
-            usize::MAX,
-        );
+    // A polaroide: 10 de borda, 34 embaixo.
+    let (pw, ph) = (290.0, 244.0);
+    let (px, py) = (x + (PAGE_W - pw) / 2.0, TOP + 36.0);
+    let c = (px + pw / 2.0, py + ph / 2.0);
+    let turn = |x: f32, y: f32| Pen::rot_rect((x, y, 0.0, 0.0), c, TILT)[0];
+    for i in 0..6 {
+        let e = (6 - i) as f32 * 1.6;
+        let b = (px - e, py + 6.0 - e, pw + 2.0 * e, ph + 2.0 * e);
+        p.quad(Pen::rot_rect(b, c, TILT), (0, 0, 0), 14);
     }
-    cy += GLYPH_H as i32 + 16;
-
-    if visible.is_empty() {
-        // Reachable with a search and/or the on/off filter active and
-        // nothing matching — opening the modal at all already requires a
-        // non-empty row list, so an *unfiltered* empty view can't happen.
-        draw_text_absolute(
-            canvas,
-            font,
-            x,
-            cy,
-            TextStyle::new(1.0, PANEL_DIM),
-            "nenhum cheat encontrado",
-            usize::MAX,
-        );
-        cy += GLYPH_H as i32 + 12;
-    } else {
-        if scrollable {
-            let up = Rect::new(x, cy, inner_w, btn_h as u32);
-            buttons.push((
-                PanelButton::ModalScrollUp,
-                draw_button(canvas, font, up, "^ Cima", scroll > 0),
-            ));
-            cy += btn_h + 8;
+    let sheet = Pen::rot_rect((px, py, pw, ph), c, TILT);
+    p.quad(sheet, (255, 255, 255), 255);
+    let (iw, ih) = (270.0, 200.0);
+    let q = Pen::rot_rect((px + 10.0, py + 10.0, iw, ih), c, TILT);
+    let ic = turn(px + 10.0 + iw / 2.0, py + 10.0 + ih / 2.0);
+    let size = pause
+        .has_thumb
+        .then(|| p.image_size(PAUSE_THUMB_IMG))
+        .flatten();
+    match size {
+        Some((tw, th)) => {
+            // O print inteiro, sem corte.
+            let s = (iw / tw).min(ih / th);
+            p.quad(q, hex(0x15120f), 255);
+            p.image_spun(PAUSE_THUMB_IMG, ic.0, ic.1, (tw * s, th * s), TILT);
         }
-
-        let rows_top = cy;
-        for (pos, &i) in visible.iter().enumerate() {
-            let col = pos / rows_per_col;
-            let row_in_col = pos % rows_per_col;
-            if row_in_col < scroll || row_in_col >= scroll + visible_rows {
-                continue; // scrolled out of view this frame
-            }
-            let row = &modal.rows[i];
-            let rx = x + col as i32 * (col_w as i32 + col_gap);
-            let ry = rows_top + (row_in_col - scroll) as i32 * row_h;
-            let rect = Rect::new(rx, ry, col_w, (row_h - 4) as u32);
-            if let Some(icon) = &row.icon {
-                buttons.push((
-                    PanelButton::ModalSlot(i as u16),
-                    draw_icon_row(canvas, font, rect, icon, &row.label, row.enabled),
-                ));
-            } else {
-                buttons.push((
-                    PanelButton::ModalSlot(i as u16),
-                    draw_button(canvas, font, rect, &row.label, row.enabled),
-                ));
-            }
-        }
-        cy = rows_top + visible_rows as i32 * row_h;
-
-        if scrollable {
-            let down = Rect::new(x, cy, inner_w, btn_h as u32);
-            buttons.push((
-                PanelButton::ModalScrollDown,
-                draw_button(
-                    canvas,
-                    font,
-                    down,
-                    "v Baixo",
-                    scroll + visible_rows < rows_per_col,
-                ),
-            ));
-            cy += btn_h + 8;
+        None => {
+            p.quad(q, hex(0xe2dccc), 255);
+            p.center(
+                ic.0,
+                ic.1,
+                Ui::new(15.0, SOFT).italic(),
+                tr!("empty slot", "slot vazio"),
+            );
         }
     }
-    cy += 12;
+    if !pause.slot_label.is_empty() {
+        let st = Ui::new(15.0, INK).italic();
+        let label = p.ellipsize(st, &pause.slot_label, pw - 24.0);
+        let at = turn(px + 12.0, py + ph - 17.0);
+        p.mid(at.0, at.1, st, &label);
+    }
+    if pause.pinned {
+        let at = turn(px + pw / 2.0, py + 2.0);
+        red_pin(p, at.0 - 8.0, at.1 - 8.0);
+    } else {
+        // A fita adesiva.
+        let at = turn(px + 148.0, py);
+        let tape = (at.0 - 30.0, at.1 - 10.0, 60.0, 20.0);
+        p.quad(Pen::rot_rect(tape, at, -1.0), hex(0xf0dc8c), 191);
+    }
 
-    let cancel = Rect::new(x, cy, inner_w, btn_h as u32);
-    buttons.push((
-        PanelButton::ModalCancel,
-        draw_button(canvas, font, cancel, "Cancelar", true),
-    ));
-
-    buttons
+    if pause.draft.is_some() {
+        return; // escrevendo: só Salvar e Cancelar agem
+    }
+    let has = pause.has_thumb;
+    let name = if pause.slot_label.is_empty() {
+        tr!("Name shot", "Nomear print")
+    } else {
+        tr!("Rename", "Renomear")
+    };
+    let next = pause.page + 1 < pause.captures;
+    let btns = [
+        (
+            PanelButton::PauseNotePrev,
+            tr!("‹ prev", "‹ anterior"),
+            on(pause.page > 0),
+        ),
+        (
+            PanelButton::PauseNoteNext,
+            tr!("next ›", "próxima ›"),
+            on(next),
+        ),
+        pin_button(PanelButton::PauseNotePin, pause.pinned, has),
+        (PanelButton::PauseNoteName, name, on(has)),
+    ];
+    let st = Ui::new(12.0, SOFT);
+    let foot = page_buttons(p, x, &btns, buttons) - 10.0 - st.line_h();
+    let n = format!("slot {} / {}", pause.page + 1, pause.captures.max(1));
+    p.text(x, foot, st, &n);
 }

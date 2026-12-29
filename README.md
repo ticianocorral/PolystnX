@@ -17,6 +17,12 @@ Projeto pessoal, sem fins comerciais.
   libretro). Nunca distribuído com o app.
 - **Disco**: só `.chd` (conversão de cue/bin com `chdman`, fora do app).
   Multi-disco por `.m3u` apontando os CHDs do jogo.
+- **Um arquivo por jogo**: o `.poly` junta os discos, a arte, o manual e as
+  infos. A estante cria com "Criar .poly", e o comando `poly` (`cargo run
+  --release --bin poly`) cria, lista, confere, edita e extrai. O arquivo
+  começa com o CHD intacto, então o core o lê direto; só os discos 2 em
+  diante vão para `cache/discos/` na hora de jogar. Formato em
+  [`crates/domain/src/poly.rs`](crates/domain/src/poly.rs).
 - **BIOS**: fornecida por quem roda, em `bios/`, validada por MD5 nas
   Configurações. Nunca distribuída nem baixada pelo app.
 - **Memory cards**: biblioteca de cards compartilhados (`.mcr` de 128 KB em

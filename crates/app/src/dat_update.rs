@@ -9,6 +9,7 @@
 //! Same thread + `mpsc` shape as `core_update`'s worker, sharing its
 //! `CoreUpdateMsg` (Progress/Done/Failed are not core-specific).
 
+use polystnx_platform::tr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -78,7 +79,11 @@ fn try_download(dest: &Path, tx: &Sender<CoreUpdateMsg>) -> Result<(), String> {
         }
         bytes.extend_from_slice(&buf[..n]);
         if bytes.len() > MAX_DAT_DOWNLOAD {
-            return Err("download maior que o esperado — abortado".to_string());
+            return Err(tr!(
+                "download larger than expected, stopped",
+                "download maior que o esperado — abortado"
+            )
+            .to_string());
         }
         let _ = tx.send(CoreUpdateMsg::Progress {
             downloaded: bytes.len() as u64,
@@ -90,9 +95,9 @@ fn try_download(dest: &Path, tx: &Sender<CoreUpdateMsg>) -> Result<(), String> {
     // o tamanho anunciado é o que pega.
     if let Some(t) = total {
         if bytes.len() as u64 != t {
-            return Err(format!(
-                "download incompleto ({} de {t} bytes)",
-                bytes.len()
+            return Err(tr!(
+                format!("incomplete download ({} of {t} bytes)", bytes.len()),
+                format!("download incompleto ({} de {t} bytes)", bytes.len())
             ));
         }
     }
@@ -106,7 +111,11 @@ fn try_download(dest: &Path, tx: &Sender<CoreUpdateMsg>) -> Result<(), String> {
     let looks_like_dat =
         head.contains("clrmamepro") || head.contains("<?xml") || head.contains("<datafile");
     if !looks_like_dat {
-        return Err("resposta não parece um DAT (clrmamepro/XML)".to_string());
+        return Err(tr!(
+            "the answer does not look like a DAT (clrmamepro/XML)",
+            "resposta não parece um DAT (clrmamepro/XML)"
+        )
+        .to_string());
     }
 
     // Temporário + `sync_all` + rename: uma queda de energia logo depois
