@@ -6,6 +6,12 @@ inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
 
 ## [Não lançado]
 
+### Adicionado
+- **Tema "console PS1" na estante**, só do PolyStnX: prateleiras no plástico
+  cinza do console, com grelhas e LED, e fundo de polígonos com dithering e os
+  símbolos do controle (`shelf_theme = "ps1"`). É o padrão em instalações
+  novas; quem já usa o app fica com o tema que está no cfg.
+
 ### Corrigido
 - O nome aparece como **PolyStnX** (P, S e X maiúsculos) na frente da TV, nos
   textos do app, no manual do console, no site e nos pacotes. A pasta de dados e

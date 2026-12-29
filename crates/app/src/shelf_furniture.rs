@@ -1,6 +1,6 @@
 //! O móvel da estante: o corpo (fundo, montantes e travessa) e a prateleira
-//! sob cada fileira de capas, em cinco temas — os mesmos do SixteeN, peça
-//! por peça. É desenhado uma vez numa imagem, nas medidas do vidro (846 de
+//! sob cada fileira de capas, em seis temas — cinco iguais aos do
+//! SixteeN, peça por peça, e o do PS1, só daqui. É desenhado uma vez numa imagem, nas medidas do vidro (846 de
 //! largura), e colado inteiro a cada quadro.
 
 use crate::config::ShelfTheme;
@@ -73,9 +73,21 @@ pub fn paint(layout: &Layout, theme: ShelfTheme, k: f32) -> (u32, u32, Vec<u8>) 
                 draw_rack_shelf(&mut r, MARGIN, board_w, y, 14, &tags);
             }
         }
-        ShelfTheme::HiFi | ShelfTheme::Memphis | ShelfTheme::Arcade => {
+        ShelfTheme::HiFi | ShelfTheme::Memphis | ShelfTheme::Arcade | ShelfTheme::Ps1 => {
             let look = CaseLook::of(theme);
             draw_case(&mut r, scr_w, scr_h, top, &look);
+            if theme == ShelfTheme::Ps1 {
+                let mut from = top + 14;
+                for (bay, y) in boards.clone().enumerate() {
+                    draw_symbols(
+                        &mut r,
+                        (MARGIN, MARGIN + board_w as i32),
+                        (from, y - 14),
+                        bay,
+                    );
+                    from = y + 20;
+                }
+            }
             for y in boards {
                 draw_case_shelf(&mut r, MARGIN, board_w, y, 14, &look);
             }
@@ -275,7 +287,7 @@ fn draw_rack_shelf(d: &mut Raster, x: i32, w: u32, y: i32, h: i32, tags: &[i32])
     }
 }
 
-/// Os temas novos (rack de som, quarto, fliperama) dividem a mesma
+/// Os temas novos (rack de som, quarto, fliperama, PS1) dividem a mesma
 /// carpintaria — fundo, dois montantes, travessa e prateleiras — e mudam
 /// só o material: as cores de cada peça e o desenho do fundo.
 struct CaseLook {
@@ -301,6 +313,9 @@ enum Wallpaper {
     /// O carpete preto de fliperama, com o desenho fluorescente de planetas,
     /// estrelas e raios brilhando na luz negra.
     Cosmic,
+    /// Polígonos chapados em azul-violeta, com o dithering do PlayStation, e
+    /// os símbolos do controle espalhados.
+    Polygons,
 }
 
 #[derive(Clone, Copy)]
@@ -311,6 +326,8 @@ enum Shelf {
     Lacquer((u8, u8, u8)),
     /// Tábua preta com um tubo de neon na frente.
     Neon((u8, u8, u8)),
+    /// O plástico cinza do console, com as grelhas de ventilação e o LED.
+    Plastic,
 }
 
 impl CaseLook {
@@ -336,6 +353,16 @@ impl CaseLook {
                 trim_glow: true,
                 shelf: Shelf::Neon((60, 230, 255)),
             },
+            ShelfTheme::Ps1 => CaseLook {
+                wall: (22, 22, 48),
+                pattern: Wallpaper::Polygons,
+                post: (158, 155, 148),
+                post_hi: (204, 201, 194),
+                post_lo: (84, 82, 78),
+                trim: (104, 102, 97),
+                trim_glow: false,
+                shelf: Shelf::Plastic,
+            },
             _ => CaseLook {
                 wall: (17, 17, 19),
                 pattern: Wallpaper::Ash,
@@ -360,6 +387,101 @@ fn hash32(mut x: u32) -> u32 {
     x ^ (x >> 16)
 }
 
+/// O fundo do tema do PS1, em pixels grandes: triângulos de tom chapado num
+/// degradê com poucos degraus, misturados pela matriz de dithering 4×4.
+fn draw_polygons(d: &mut Raster, (x0, x1): (i32, i32), (top, bottom): (i32, i32)) {
+    const DOT: i32 = 2;
+    const CELL: i32 = 84;
+    const BAYER: [[i32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    const TONES: [(u8, u8, u8); 6] = [
+        (12, 12, 26),
+        (18, 18, 40),
+        (25, 25, 56),
+        (33, 32, 72),
+        (43, 40, 90),
+        (54, 49, 108),
+    ];
+    let span = (bottom - top).max(1);
+    for row in 0..(span + DOT - 1) / DOT {
+        for col in 0..(x1 - x0 + DOT - 1) / DOT {
+            let (x, y) = (col * DOT, row * DOT);
+            // Cada célula é um quadrado cortado na diagonal, para um lado ou
+            // para o outro, como a malha de um cenário.
+            let (cx, cy) = (x / CELL, y / CELL);
+            let (fx, fy) = (x % CELL, y % CELL);
+            let cell = hash32((cy * 64 + cx) as u32 + 5);
+            let half = if cell & 1 == 0 {
+                fx > fy
+            } else {
+                fx + fy > CELL
+            };
+            let facet = (hash32(cell ^ half as u32) % 32) as i32;
+            // Em 1/16 de tom: a luz vem do alto, e cada face tem a sua.
+            let v = 40 - 28 * y / span + facet;
+            let tone = (v + BAYER[(row % 4) as usize][(col % 4) as usize]) / 16;
+            let c = TONES[tone.clamp(0, TONES.len() as i32 - 1) as usize];
+            let w = DOT.min(x1 - x0 - x) as u32;
+            d.fill(x0 + x, top + y, w, DOT as u32, (c.0, c.1, c.2, 255));
+        }
+    }
+}
+
+/// Os símbolos do controle na parede do vão `bay` (de cima a baixo), inteiros
+/// entre as prateleiras e abafados para as capas mandarem.
+fn draw_symbols(d: &mut Raster, (x0, x1): (i32, i32), (top, bottom): (i32, i32), bay: usize) {
+    const DOT: i32 = 2;
+    const SIZE: i32 = 9 * DOT;
+    const STEP: i32 = 62;
+    // Triângulo, círculo, xis e quadrado: 9×9, um bit por pixel.
+    const SYMBOLS: [([u16; 9], (u8, u8, u8)); 4] = [
+        (
+            [
+                0x010, 0x028, 0x028, 0x044, 0x044, 0x082, 0x082, 0x101, 0x1ff,
+            ],
+            (70, 200, 160),
+        ),
+        (
+            [
+                0x038, 0x0c6, 0x082, 0x101, 0x101, 0x101, 0x082, 0x0c6, 0x038,
+            ],
+            (230, 84, 84),
+        ),
+        (
+            [
+                0x101, 0x082, 0x044, 0x028, 0x010, 0x028, 0x044, 0x082, 0x101,
+            ],
+            (110, 150, 235),
+        ),
+        (
+            [
+                0x1ff, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x1ff,
+            ],
+            (222, 130, 190),
+        ),
+    ];
+    let rows = ((bottom - top) / STEP).max(1);
+    let row_h = (bottom - top) / rows;
+    if row_h < SIZE {
+        return;
+    }
+    for row in 0..rows {
+        for (col, cx) in (x0 + 12..x1 - 40).step_by(STEP as usize).enumerate() {
+            let line = bay * 5 + row as usize;
+            let h = hash32((line * 97 + col) as u32 + 31);
+            let (bits, c) = SYMBOLS[(col + line * 3) % 4];
+            let x = cx + (h % 20) as i32;
+            let slack = (row_h - SIZE + 1) as u32;
+            let y = top + row * row_h + ((h >> 8) % slack) as i32;
+            for (dy, line) in bits.into_iter().enumerate() {
+                for dx in (0..9).filter(|dx| line >> dx & 1 == 1) {
+                    let at = (x + dx * DOT, y + dy as i32 * DOT);
+                    d.fill(at.0, at.1, DOT as u32, DOT as u32, (c.0, c.1, c.2, 95));
+                }
+            }
+        }
+    }
+}
+
 /// O móvel dos temas novos em volta das capas, na geometria de
 /// `draw_cabinet`: fundo com o desenho do tema, vinheta, sombra da
 /// travessa, montantes e travessa no material do tema.
@@ -376,6 +498,7 @@ fn draw_case(d: &mut Raster, scr_w: u32, scr_h: u32, top: i32, look: &CaseLook) 
     d.fill(ix, top, inner_w, inner_h, (w.0, w.1, w.2, 255));
 
     match look.pattern {
+        Wallpaper::Polygons => draw_polygons(d, (ix, ix1), (top, bottom)),
         Wallpaper::Ash => {
             // Veio fino e reto, de tons quase iguais — o laminado do rack.
             let mut gx = ix;
@@ -602,6 +725,26 @@ fn draw_case_shelf(d: &mut Raster, x: i32, w: u32, y: i32, h: i32, look: &CaseLo
                 (h - face_h).max(1) as u32,
                 (edge.0 / 2, edge.1 / 2, edge.2 / 2, 255),
             );
+        }
+        Shelf::Plastic => {
+            d.fill(x, y - DEPTH, w, DEPTH as u32, (178, 175, 167, 255));
+            d.fill(x, y - DEPTH, w, 1, (96, 94, 89, 255));
+            d.fill(x, y - 1, w, 1, (222, 219, 212, 255));
+            d.fill(x, y, w, h as u32, (150, 147, 140, 255));
+            d.fill(x, y, w, 1, (190, 187, 180, 255));
+            d.fill(x, y + h - 3, w, 3, (92, 90, 85, 255));
+            // As grelhas do console nas duas pontas.
+            let right = x + w as i32;
+            for k in 0..14 {
+                for gx in [x + 14 + k * 6, right - 16 - k * 6] {
+                    d.fill(gx, y + 3, 3, 6, (62, 60, 57, 255));
+                    d.fill(gx + 3, y + 3, 1, 6, (186, 183, 176, 255));
+                }
+            }
+            // O LED verde do POWER, ao lado da grelha direita.
+            let led = right - 112;
+            d.fill(led - 1, y + 4, 10, 5, (62, 60, 57, 255));
+            d.fill(led, y + 5, 8, 3, (84, 226, 120, 255));
         }
         Shelf::Neon(c) => {
             d.fill(x, y - DEPTH, w, DEPTH as u32, (30, 28, 36, 255));

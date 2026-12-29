@@ -120,7 +120,7 @@ impl Default for ShelfOpts {
             shot: None,
             fade_in: None,
             preset_filter: None,
-            theme: ShelfTheme::Wood,
+            theme: ShelfTheme::default(),
             night_pick: false,
             open: None,
         }
@@ -754,7 +754,7 @@ fn draw_empty(d: &mut Screen) -> Rect {
 /// A estante vazia numa foto (dev/testing).
 pub fn capture_empty_preview(cab: &mut Cabinet, path: &Path) -> Result<()> {
     cab.set_shelf_panel(empty_shelf_panel());
-    register_furniture(cab, &empty_layout(cab), ShelfTheme::Wood);
+    register_furniture(cab, &empty_layout(cab), ShelfTheme::default());
     let render = |d: &mut Screen| {
         draw_empty(d);
     };

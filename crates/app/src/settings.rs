@@ -536,6 +536,7 @@ fn theme_name(theme: ShelfTheme) -> &'static str {
         ShelfTheme::HiFi => tr!("black stereo rack", "rack de som preto"),
         ShelfTheme::Memphis => tr!("90s bedroom", "quarto anos 90"),
         ShelfTheme::Arcade => tr!("arcade", "fliperama"),
+        ShelfTheme::Ps1 => tr!("PS1 console", "console PS1"),
     }
 }
 

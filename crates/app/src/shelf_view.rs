@@ -425,7 +425,9 @@ pub fn draw_cover(
     let mut p = d.pen(kit::GLASS_W);
     if shelved {
         match theme {
-            ShelfTheme::Wood | ShelfTheme::HiFi | ShelfTheme::Memphis => stand(&mut p, b, base),
+            ShelfTheme::Wood | ShelfTheme::HiFi | ShelfTheme::Memphis | ShelfTheme::Ps1 => {
+                stand(&mut p, b, base)
+            }
             ShelfTheme::Metal | ShelfTheme::Arcade => wire_rail(&mut p, b, base),
         }
     }

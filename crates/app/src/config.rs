@@ -19,12 +19,11 @@ use serde::Deserialize;
 
 /// O tema do móvel da estante — gravado como a palavra no `polystnx.cfg`
 /// (`shelf_theme = "wood"` / `"metal"` / `"hifi"` / `"memphis"` /
-/// `"arcade"`).
+/// `"arcade"` / `"ps1"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShelfTheme {
     /// A estante de madeira: fundo com veios, prateleiras de tábua e
     /// suportes de acrílico.
-    #[default]
     Wood,
     /// O expositor de metal da locadora: chapa perfurada no fundo,
     /// montantes com cremalheira, prateleiras de aço com canaleta de preço
@@ -39,6 +38,10 @@ pub enum ShelfTheme {
     /// O fliperama: carpete com desenho fluorescente, neon rosa nos
     /// montantes e neon azul nas prateleiras.
     Arcade,
+    /// O tema só do PolyStnX: prateleiras no plástico cinza do console e o
+    /// fundo de polígonos com o dithering do PlayStation. É o padrão.
+    #[default]
+    Ps1,
 }
 
 impl ShelfTheme {
@@ -49,6 +52,7 @@ impl ShelfTheme {
             ShelfTheme::HiFi => "hifi",
             ShelfTheme::Memphis => "memphis",
             ShelfTheme::Arcade => "arcade",
+            ShelfTheme::Ps1 => "ps1",
         }
     }
 
@@ -59,17 +63,20 @@ impl ShelfTheme {
             ShelfTheme::Metal => ShelfTheme::HiFi,
             ShelfTheme::HiFi => ShelfTheme::Memphis,
             ShelfTheme::Memphis => ShelfTheme::Arcade,
-            ShelfTheme::Arcade => ShelfTheme::Wood,
+            ShelfTheme::Arcade => ShelfTheme::Ps1,
+            ShelfTheme::Ps1 => ShelfTheme::Wood,
         }
     }
 
     fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "wood" | "madeira" | "" => Some(ShelfTheme::Wood),
+            "" => Some(ShelfTheme::default()),
+            "wood" | "madeira" => Some(ShelfTheme::Wood),
             "metal" => Some(ShelfTheme::Metal),
             "hifi" | "rack" => Some(ShelfTheme::HiFi),
             "memphis" | "quarto" => Some(ShelfTheme::Memphis),
             "arcade" | "fliperama" => Some(ShelfTheme::Arcade),
+            "ps1" | "console" => Some(ShelfTheme::Ps1),
             _ => None,
         }
     }
@@ -374,7 +381,7 @@ impl Config {
         ));
         s.push_str(&format!("fullscreen = {}\n", self.fullscreen));
         s.push_str(&format!(
-            "# shelf_theme: o móvel da estante (wood, metal, hifi, memphis ou arcade).\nshelf_theme = {:?}\n",
+            "# shelf_theme: o móvel da estante (wood, metal, hifi, memphis, arcade ou ps1).\nshelf_theme = {:?}\n",
             self.shelf_theme.as_str()
         ));
         s.push_str(&format!(
@@ -579,7 +586,7 @@ pub(crate) mod tests {
     fn shelf_theme_round_trips_and_rejects_junk() {
         let mut cfg = defaults();
         let mut theme = cfg.shelf_theme;
-        for _ in 0..5 {
+        for _ in 0..6 {
             theme = theme.cycle();
             cfg.shelf_theme = theme;
             let mut round = defaults();
@@ -588,10 +595,10 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(round.shelf_theme, theme);
         }
-        assert_eq!(theme, ShelfTheme::Wood, "cinco temas, em círculo");
+        assert_eq!(theme, ShelfTheme::Ps1, "seis temas, em círculo");
         cfg.apply(toml::from_str("shelf_theme = \"vidro\"").unwrap())
             .unwrap();
-        assert_eq!(cfg.shelf_theme, ShelfTheme::Wood);
+        assert_eq!(cfg.shelf_theme, ShelfTheme::Ps1);
     }
 
     #[test]

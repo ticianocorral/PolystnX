@@ -185,7 +185,7 @@ fn main() -> anyhow::Result<()> {
         &mut cab,
         &catalog,
         None,
-        ShelfTheme::Wood,
+        ShelfTheme::default(),
         None,
         shot("estante-nova"),
     )?;
@@ -197,7 +197,7 @@ fn main() -> anyhow::Result<()> {
         &mut cab,
         &catalog,
         None,
-        ShelfTheme::Wood,
+        ShelfTheme::default(),
         None,
         shot("estante"),
     )?;
@@ -211,12 +211,12 @@ fn main() -> anyhow::Result<()> {
         &mut cab,
         &catalog,
         None,
-        ShelfTheme::Wood,
+        ShelfTheme::default(),
         None,
         shot("estante-favoritos"),
     )?;
-    let mut theme = ShelfTheme::Wood.cycle();
-    while theme != ShelfTheme::Wood {
+    let mut theme = ShelfTheme::default().cycle();
+    while theme != ShelfTheme::default() {
         let name = format!("estante-{}", theme.as_str());
         shoot_shelf(
             &mut plat,
@@ -235,7 +235,7 @@ fn main() -> anyhow::Result<()> {
         &mut cab,
         &catalog,
         filter,
-        ShelfTheme::Wood,
+        ShelfTheme::default(),
         None,
         shot("busca"),
     )?;
@@ -245,7 +245,7 @@ fn main() -> anyhow::Result<()> {
         &mut cab,
         &catalog,
         filter,
-        ShelfTheme::Wood,
+        ShelfTheme::default(),
         None,
         shot("busca-vazia"),
     )?;
@@ -255,7 +255,7 @@ fn main() -> anyhow::Result<()> {
             &mut cab,
             &catalog,
             None,
-            ShelfTheme::Wood,
+            ShelfTheme::default(),
             Some(open),
             shot(name),
         )?;
