@@ -45,7 +45,7 @@ mod mac {
                 &mut info as *mut RUsageInfoV2 as *mut c_void,
             )
         } == 0;
-        (ok && info.resident_size > 0).then(|| info.resident_size as f32 / 1024.0 / 1024.0)
+        (ok && info.resident_size > 0).then_some(info.resident_size as f32 / 1024.0 / 1024.0)
     }
 }
 
