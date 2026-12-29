@@ -412,7 +412,9 @@ impl Builder {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(tmp, fs::Permissions::from_mode(0o644))?;
         }
+        // O aviso do clippy é sobre o Unix; aqui só tira o atributo só-leitura.
         #[cfg(not(unix))]
+        #[allow(clippy::permissions_set_readonly_false)]
         {
             let mut perm = fs::metadata(tmp)?.permissions();
             perm.set_readonly(false);
