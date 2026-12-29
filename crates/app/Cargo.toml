@@ -61,3 +61,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
+
+# O gerador do manual do console desenha as páginas com a Inter do app.
+[dev-dependencies]
+fontdue = "0.9"

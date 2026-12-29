@@ -18,6 +18,8 @@ inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
   logo do jogo da linha no painel. No controle, o A continua jogando.
 - Tirar o disco (OPEN/CLOSE com o console desligado) volta para a estante, não
   mais para a tela inicial.
+- **Manual do console com letra grande**: as páginas agora são deitadas, na
+  proporção da TV, com a fonte do app e um índice com o número das páginas.
 
 ### Corrigido
 - Logos escuras ganham um contorno claro e não somem mais no fundo do painel,

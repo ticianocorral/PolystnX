@@ -178,6 +178,7 @@ fn main() -> anyhow::Result<()> {
     )?;
 
     idle::capture_manual_preview(&mut cab, 1, &shot("manual"))?;
+    idle::capture_manual_preview(&mut cab, 4, &shot("manual-texto"))?;
 
     let catalog = Catalog::open(&dirs::roms_dir(), &dirs::library_path()).map_err(err)?;
     shoot_shelf(
