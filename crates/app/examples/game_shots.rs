@@ -95,7 +95,7 @@ fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&out)?;
     let plat = Platform::new().map_err(err)?;
     let mut cab = plat
-        .create_cabinet("PolystnX", w.min(1920), h.min(1080), false)
+        .create_cabinet("PolyStnX", w.min(1920), h.min(1080), false)
         .map_err(err)?;
     cab.set_capture_size(Some((w, h)));
     let at = |name: &str| out.join(format!("{name}-{w}x{h}.bmp"));

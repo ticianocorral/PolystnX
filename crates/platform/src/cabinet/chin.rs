@@ -179,10 +179,10 @@ pub(super) fn draw_chin(
         p.image_part(PANEL_CONSOLE_LOGO_IMG, part, b);
         left += 27.0;
     }
-    if p.image(BRAND_LOGO_ID, (left, mid - 12.25, 76.0, 23.6))
+    if p.image(BRAND_LOGO_ID, (left, mid - 12.25, 81.0, 23.6))
         .is_some()
     {
-        left += 76.0;
+        left += 81.0;
     }
 
     let bw = 32.0 + ITEMS.iter().sum::<f32>() + ITEM_GAP * 3.0;

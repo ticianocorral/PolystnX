@@ -355,7 +355,7 @@ impl Config {
     /// Serialize the live config back to the `polystnx.cfg` text format.
     pub fn to_toml(&self) -> String {
         let mut s = String::from(
-            "# PolystnX configuration.\n\
+            "# PolyStnX configuration.\n\
              # Edited by the in-app settings screen (O on the shelf) — hand edits\n\
              # survive a save, but comments outside a value don't.\n\
              # fullscreen: start in fullscreen.\n\

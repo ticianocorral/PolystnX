@@ -38,7 +38,7 @@ const MAX_ASSET: u64 = 256 * 1024 * 1024;
 pub enum PolyError {
     #[error("não é um arquivo .poly")]
     NotPoly,
-    #[error(".poly versão {0}, mais nova que este PolystnX entende")]
+    #[error(".poly versão {0}, mais nova que este PolyStnX entende")]
     NewerVersion(u16),
     #[error(".poly malformado: {0}")]
     Malformed(&'static str),

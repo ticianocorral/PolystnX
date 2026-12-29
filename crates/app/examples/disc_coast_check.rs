@@ -51,7 +51,7 @@ fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&dir)?;
     let plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab: Cabinet = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
 
     let (w, h, rgba) = disc_art();

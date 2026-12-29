@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn built_in_brand_images_decode() {
         // The whole point of the baked-in images: they must decode and keep
-        // its shape even after the thumbnail cap — the logo is the PolystnX
+        // its shape even after the thumbnail cap — the logo is the PolyStnX
         // lockup (símbolo em cima do wordmark, quase quadrado).
         let logo = image::load_from_memory(DEFAULT_CONSOLE_LOGO)
             .expect("built-in console logo")

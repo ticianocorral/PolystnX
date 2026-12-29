@@ -276,7 +276,7 @@ fn main() -> Result<()> {
     plat.set_pad_map(1, cfg.padmap2.clone());
     // One window for the whole session — shelf and game both draw into it.
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, cfg.fullscreen)
+        .create_cabinet("PolyStnX", 1280, 800, cfg.fullscreen)
         .map_err(|e| anyhow!(e.to_string()))?;
     // A TV lembra o volume e o ajuste de imagem da última sessão.
     polystnx_app::apply_tv_settings(&cfg, &mut cab);
@@ -504,7 +504,7 @@ fn main() -> Result<()> {
             // "quadrado colorido" — que nunca foi estado 2D da Metal, e sim o
             // system_dir default apontando saves/ (BIOS nunca achada; corrigido
             // no parse_args). Recriar descartava o nameplate do arranque e o
-            // jogo voltava a mostrar só "PolystnX" no queixo, sem a versão do
+            // jogo voltava a mostrar só "PolyStnX" no queixo, sem a versão do
             // core. O caminho do Ligar sem disco sempre rodou no mesmo
             // cabinet, sem síntoma.
 
@@ -696,7 +696,7 @@ fn install_panic_hook() {
                 .unwrap_or(0);
             let _ = writeln!(
                 f,
-                "--- PolystnX (unix {when}) v{}\n{info}\n{bt}",
+                "--- PolyStnX (unix {when}) v{}\n{info}\n{bt}",
                 env!("CARGO_PKG_VERSION")
             );
         }

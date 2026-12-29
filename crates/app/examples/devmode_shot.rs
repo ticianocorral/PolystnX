@@ -15,9 +15,9 @@ fn main() -> anyhow::Result<()> {
     let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "/tmp".into()));
     let plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    cab.set_nameplate("PolystnX v0.14.0\nPCSX Rearmed r26");
+    cab.set_nameplate("PolyStnX v0.14.0\nPCSX Rearmed r26");
 
     // Dev mode on, as the idle screen would after the Konami code — the
     // idle panel must show "Dev" right above "Configurações".

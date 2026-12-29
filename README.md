@@ -1,4 +1,4 @@
-# PolystnX
+# PolyStnX
 
 O segundo console da família **Retro Xperience** — emuladores-portáteis
 onde o console inteiro vive na tela, com **a mesma interface** do

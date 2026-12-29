@@ -12,7 +12,7 @@ use polystnx_platform::Platform;
 fn main() -> anyhow::Result<()> {
     let mut plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let catalog = Catalog::open(&dirs::roms_dir(), &dirs::library_path())
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;

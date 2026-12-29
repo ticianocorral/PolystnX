@@ -15,13 +15,13 @@ fn main() -> anyhow::Result<()> {
     // 3º arg opcional: nameplate de teste (QA da fonte — chars fora do atlas).
     let plate = it
         .next()
-        .unwrap_or_else(|| "PolystnX v1.1.0-beta\nPCSX Rearmed r26".into());
+        .unwrap_or_else(|| "PolyStnX v1.1.0-beta\nPCSX Rearmed r26".into());
     let out = PathBuf::from("/tmp/deck-probe");
     std::fs::create_dir_all(&out)?;
 
     let plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", w, h, false)
+        .create_cabinet("PolyStnX", w, h, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     cab.set_nameplate(&plate);
 

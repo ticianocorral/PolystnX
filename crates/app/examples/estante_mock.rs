@@ -1,6 +1,6 @@
 #![allow(clippy::too_many_arguments)] // helpers de desenho de um exemplo de dev
 
-//! MOCK — a estante de games do PolystnX desenhada como uma estante de
+//! MOCK — a estante de games do PolyStnX desenhada como uma estante de
 //! verdade: prateleiras de madeira (tampo com veio, suporte, sombra na
 //! parede), jogos em pé como caixas com lombada e arte própria, sombra de
 //! contato, e o jogo focado puxado pra fora da fileira (o painel lateral
@@ -31,9 +31,9 @@ fn main() -> anyhow::Result<()> {
 
     let plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    cab.set_nameplate("PolystnX v1.1.1-beta\nPCSX Rearmed r26");
+    cab.set_nameplate("PolyStnX v1.1.1-beta\nPCSX Rearmed r26");
 
     // As caixas da estante — homebrews inventados (o alfabeto do mini-font
     // dos mocks é A B C D E F H I K L M N O P Q R S T U V W X Y 0-3 8).

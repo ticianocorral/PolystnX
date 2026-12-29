@@ -30,7 +30,7 @@ fn main() -> anyhow::Result<()> {
 
     let mut plat = Platform::new().map_err(err)?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(err)?;
     let ms = Duration::from_millis;
 

@@ -1,7 +1,7 @@
 //! A TV do gabinete: botões físicos do queixo (POWER, VOL-/VOL+), o estado
 //! ligada/desligada com a animação do tubo (aquece, colapsa, vidro morto),
 //! o volume e o OSD de barrinhas. Portado do SixteeN — sem o seletor de
-//! canal: o PolystnX entra pela entrada AV, então não há CH.
+//! canal: o PolyStnX entra pela entrada AV, então não há CH.
 
 use super::kit::*;
 use super::*;
@@ -73,11 +73,11 @@ pub enum TvPhase {
     WarmUp { t: f32 },
 }
 
-/// O nome "PolystnX" da frente da TV (arte pronta, RGBA vazado, gerada por
+/// O nome "PolyStnX" da frente da TV (arte pronta, RGBA vazado, gerada por
 /// `examples/gen_brand.rs`) — embutida e registrada no mapa de imagens no
 /// primeiro frame; o queixo a desenha ao lado do símbolo.
 pub(super) const BRAND_LOGO_ID: u64 = u64::MAX - 20;
-const BRAND_LOGO_W: u32 = 255;
+const BRAND_LOGO_W: u32 = 272;
 const BRAND_LOGO_H: u32 = 79;
 const BRAND_LOGO_RGBA: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),

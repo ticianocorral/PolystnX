@@ -907,7 +907,7 @@ fn draw_update_view(
     let (x, w) = (70.0, 706.0);
     p.caption(x, 44.0, tr!("Update", "Atualização"));
     let title = Ui::new(27.0, kit::INK).bold();
-    p.text(x, 61.0, title, &format!("PolystnX {tag}"));
+    p.text(x, 61.0, title, &format!("PolyStnX {tag}"));
 
     // O texto vem em markdown do GitHub: títulos em negrito, itens com
     // marcador e as outras marcas fora.
@@ -996,7 +996,7 @@ fn draw_setup(d: &mut Screen, v: &SetupView) {
         133.0,
         96.0,
         title,
-        tr!("Welcome to PolystnX", "Bem-vindo ao PolystnX"),
+        tr!("Welcome to PolyStnX", "Bem-vindo ao PolyStnX"),
     );
     let st = Ui::new(15.0, kit::LABEL);
     p.text(

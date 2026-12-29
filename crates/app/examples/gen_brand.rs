@@ -1,4 +1,4 @@
-//! Converte o nome "PolystnX" (`crates/app/assets/console_tag.png`) no RGBA
+//! Converte o nome "PolyStnX" (`crates/app/assets/console_tag.png`) no RGBA
 //! cru que a frente da TV embute, em `crates/platform/src/assets`.
 //!
 //! `cargo run -p polystnx-app --example gen_brand`

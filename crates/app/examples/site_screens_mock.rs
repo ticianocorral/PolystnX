@@ -26,9 +26,9 @@ fn main() -> anyhow::Result<()> {
 
     let plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    cab.set_nameplate("PolystnX v1.1.0-beta\nPCSX Rearmed r26");
+    cab.set_nameplate("PolyStnX v1.1.0-beta\nPCSX Rearmed r26");
 
     let logo = logo_image();
     let label = label_image();
@@ -92,9 +92,9 @@ fn main() -> anyhow::Result<()> {
     //     e o painel lateral com as infos do jogo. ---
     {
         let mut cab = plat
-            .create_cabinet("PolystnX", 1280, 800, false)
+            .create_cabinet("PolyStnX", 1280, 800, false)
             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-        cab.set_nameplate("PolystnX v1.1.0-beta\nPCSX Rearmed r26");
+        cab.set_nameplate("PolyStnX v1.1.0-beta\nPCSX Rearmed r26");
         let logo_id: u64 = (1 << 62) | 0xA11CE;
         let cart_id: u64 = (1 << 62) | 0xCA27;
         cab.set_image(logo_id, LOGO_W, LOGO_H, &logo);

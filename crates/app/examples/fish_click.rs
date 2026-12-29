@@ -5,7 +5,7 @@ fn main() -> anyhow::Result<()> {
     let mut plat =
         polystnx_platform::Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let defs = polystnx_domain::cheats_for_title("Tekken 3 (USA)");
     let mut state = vec![false; defs.len()];

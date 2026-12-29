@@ -438,7 +438,7 @@ fn main() -> anyhow::Result<()> {
     // 2 - Bem-vindo e índice.
     let mut p = Pagina::nova(2, Some("Bem-vindo"));
     p.paragrafo(
-        "O PolystnX é um console de PlayStation inteiro dentro do seu computador: uma TV de tubo, um console com tampa e botões, uma estante de discos e o acessório de cheats de antigamente. Este manual mostra como usar cada parte.",
+        "O PolyStnX é um console de PlayStation inteiro dentro do seu computador: uma TV de tubo, um console com tampa e botões, uma estante de discos e o acessório de cheats de antigamente. Este manual mostra como usar cada parte.",
     );
     p.subtitulo("Neste manual");
     p.itens(&[
@@ -633,7 +633,7 @@ fn main() -> anyhow::Result<()> {
     // 12 - Contracapa.
     let mut p = Pagina::nova(12, Some("Sobre"));
     p.paragrafo(
-        "PolystnX é software livre, sob a licença MIT. O núcleo PCSX Rearmed (GPL) e a BIOS do console não fazem parte do pacote; os cheats embutidos vêm do banco do libretro (CC BY-SA 4.0). Detalhes em THIRD-PARTY-NOTICES.md.",
+        "PolyStnX é software livre, sob a licença MIT. O núcleo PCSX Rearmed (GPL) e a BIOS do console não fazem parte do pacote; os cheats embutidos vêm do banco do libretro (CC BY-SA 4.0). Detalhes em THIRD-PARTY-NOTICES.md.",
     );
     p.paragrafo(&format!(
         "Versão {} - github.com/ticianocorral/PolystnX",

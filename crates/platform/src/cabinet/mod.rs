@@ -112,7 +112,7 @@ const PANEL_WARN: (u8, u8, u8) = (228, 180, 90);
 /// app calls `Cabinet::set_nameplate` with its own version appended, and
 /// what the idle screen's panel falls back to in plain text when there's no
 /// logo image loaded (`draw_panel`'s idle branch).
-pub const BRAND: &str = "PolystnX";
+pub const BRAND: &str = "PolyStnX";
 
 /// Glyph cell (Noto Sans Mono, anti-aliased, rasterized once at boot into an
 /// atlas texture — see `build_font_atlas`), before scaling: 20px tall gives

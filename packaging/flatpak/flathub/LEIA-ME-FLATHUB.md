@@ -1,4 +1,4 @@
-# Flathub — kit de submissão do PolystnX
+# Flathub — kit de submissão do PolyStnX
 
 **Nada foi submetido.** Este diretório organiza tudo o que o Flathub exige
 para que você revise e dê o ok. Referência:
@@ -6,7 +6,7 @@ https://docs.flathub.org/docs/for-app-authors/submission
 
 ## ⚠️ Bloqueio atual: versão beta
 
-O Flathub só aceita **release estável** no repositório stable, e o PolystnX
+O Flathub só aceita **release estável** no repositório stable, e o PolyStnX
 está em `1.2.2-beta`. O kit está pronto e pinado na beta **apenas para
 validar o build localmente**. Antes de abrir o PR:
 

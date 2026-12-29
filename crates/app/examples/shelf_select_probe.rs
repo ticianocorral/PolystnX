@@ -1,4 +1,4 @@
-//! Throwaway: vê a estante real do PolystnX com as capas 3D vazadas — o
+//! Throwaway: vê a estante real do PolyStnX com as capas 3D vazadas — o
 //! shot prova a transparência e a contagem de colunas por resolução
 //! (1280×800 → 3 por fileira; telas maiores → 5+).
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ fn main() -> anyhow::Result<()> {
     let h: u32 = it.next().unwrap_or_else(|| "800".into()).parse().unwrap();
     let mut plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", w, h, false)
+        .create_cabinet("PolyStnX", w, h, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let catalog = Catalog::open(&dirs::roms_dir(), &dirs::library_path())
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;

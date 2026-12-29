@@ -6,6 +6,11 @@ inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
 
 ## [Não lançado]
 
+### Corrigido
+- O nome aparece como **PolyStnX** (P, S e X maiúsculos) na frente da TV, nos
+  textos do app, no manual do console, no site e nos pacotes. A pasta de dados e
+  os links do GitHub não mudam.
+
 ## [3.0.0] - 2026-12-28
 
 A sala inteira redesenhada, no estilo do SixteeN, e o fim do

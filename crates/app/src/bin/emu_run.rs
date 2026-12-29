@@ -262,10 +262,10 @@ fn main() -> Result<()> {
     platform.set_pad_map(0, cfg.padmap.clone());
     platform.set_pad_map(1, cfg.padmap2.clone());
     let mut cabinet = platform
-        .create_cabinet("PolystnX", 1024, 768, false)
+        .create_cabinet("PolyStnX", 1024, 768, false)
         .map_err(|e| anyhow!(e.to_string()))?;
     // Mesmo nameplate do app real (bin/polystnx.rs) — sem isso o queixo do
-    // jogo mostra só "PolystnX" e o dev tool mente sobre a tela do usuário.
+    // jogo mostra só "PolyStnX" e o dev tool mente sobre a tela do usuário.
     cabinet.set_nameplate(&polystnx_app::core_update::nameplate_text(Some(&args.core)));
     // E as artes do console (leitor de CD, vidro da tampa, mesa do
     // spindle): sem elas o poço fica pelado e o dev tool mente DUAS vezes —

@@ -163,9 +163,9 @@ fn main() -> anyhow::Result<()> {
     fake_data()?;
 
     let mut plat = Platform::new().map_err(err)?;
-    let mut cab = plat.create_cabinet("PolystnX", w, h, false).map_err(err)?;
+    let mut cab = plat.create_cabinet("PolyStnX", w, h, false).map_err(err)?;
     cab.set_capture_size(Some((w, h)));
-    cab.set_nameplate("PolystnX v3.0.0\nPCSX Rearmed r26");
+    cab.set_nameplate("PolyStnX v3.0.0\nPCSX Rearmed r26");
     polystnx_app::console_art::load_brand_images(&mut cab);
 
     idle::capture_preview(&mut cab, 0.0, true, true, true, &shot("inicial"))?;

@@ -18,9 +18,9 @@ fn main() -> anyhow::Result<()> {
 
     let plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", w, h, false)
+        .create_cabinet("PolyStnX", w, h, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    cab.set_nameplate("PolystnX v1.1.1-beta\nPCSX Rearmed r26");
+    cab.set_nameplate("PolyStnX v1.1.1-beta\nPCSX Rearmed r26");
 
     // As linhas na ordem em que `shelf::run` monta o painel: extras do
     // DAT, fatos do arquivo, e o bloco HLTB do jogo focado (Tekken 3,
