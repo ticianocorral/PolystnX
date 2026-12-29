@@ -1,4 +1,4 @@
-//! The whole thing: idle → selector → game → idle → …, in one process, no
+//! The whole thing: idle → selector → game → selector → …, in one process, no
 //! shell glue, no installation. Portable: `roms/`, `core/`, `assets/`,
 //! `saves/`, `notes/` and a `config/` folder (polystnx.cfg, nointro.dat,
 //! library.json, hashcache.json) all live in one root (see
@@ -6,12 +6,12 @@
 //! `~/Library/Application Support/PolystnX` on macOS — drop ROMs in `roms/` and go.
 //!
 //! The idle screen (TV off, "Estante de games"/"Configurações" in place of
-//! the logo) is the app's home: it's what you see at startup, after backing
-//! out of the shelf, and after ejecting a game — only closing the window
-//! ends the app. Nothing here uses the keyboard (plan revision:
-//! mouse/gamepad only) — in a game, the panel's Power button powers off
+//! the logo) is the app's home: it's what you see at startup and after
+//! backing out of the shelf — only closing the window ends the app. Nothing
+//! here uses the keyboard (plan revision: mouse/gamepad only) — in a game,
+//! the panel's Power button powers off
 //! (state, saves, TV to snow) and back on again, and Eject only takes once
-//! off, landing back on the idle screen (plan §3.3). "Configurações" (idle
+//! off, landing back on the shelf (plan §3.3). "Configurações" (idle
 //! screen or shelf) opens settings (controls, run-ahead, fullscreen, PCSX Rearmed
 //! core download/update) — see `polystnx_app::settings`.
 //!
@@ -24,10 +24,12 @@
 //! `core/` (see the settings screen, "Núcleo") — not included in the app
 //! itself, non-commercial PCSX Rearmed license (see THIRD-PARTY-NOTICES.md).
 
+use polystnx_platform::tr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use anyhow::{anyhow, Context, Result};
+use polystnx_app::album;
 use polystnx_app::config::Config;
 use polystnx_app::core_update;
 use polystnx_app::idle::{self, IdleExit};
@@ -36,7 +38,10 @@ use polystnx_app::settings;
 use polystnx_app::shelf::{self, Pick, ShelfOpts};
 use polystnx_app::update_check::{self, UpdateNotice};
 use polystnx_domain::{Catalog, Order};
-use polystnx_platform::{Cabinet, MenuMode, MenuNav, Platform, RaStatus, Screen};
+use polystnx_platform::{
+    kit::{self, GLASS_W},
+    Cabinet, MenuMode, MenuNav, Platform, Screen, Ui, WindowButton,
+};
 
 struct Args {
     /// Explicit override; `None` means "look in `core/` at launch, and again
@@ -145,12 +150,12 @@ const HELP: &str = "polystnx [--core <lib>] [--config polystnx.cfg]\n\
        [--order shelf|name]\n\
        [--debug-settings main|controls --shot out.bmp]\n\
 \n\
-Idle (TV off) → selector → game → idle, one process. Mouse/gamepad only —\n\
+Idle (TV off) → selector → game → selector, one process. Mouse/gamepad only —\n\
 no keyboard shortcut for anything but gameplay input (D-pad/buttons). The\n\
 idle screen's \"Inserir cartucho\" opens the shelf; it's what you land on at\n\
-startup, after backing out of the shelf, and after ejecting a game. In a\n\
-game, the panel's Power button powers off (saves, TV to snow) and back on\n\
-again; Eject only takes once off, back to idle.\n\
+startup and after backing out of the shelf. In a game, the panel's Power\n\
+button powers off (saves, TV to snow) and back on again; Eject only takes\n\
+once off, back to the shelf.\n\
 \"Configurações\" (idle screen or shelf) opens settings (controls, núcleo\n\
 PCSX Rearmed, run-ahead, fullscreen, checar atualizações ao abrir) — saved\n\
 straight to polystnx.cfg. Window-close on the idle screen, or closing a\n\
@@ -221,7 +226,6 @@ fn main() -> Result<()> {
         polystnx_app::dirs::assets_dir().join("backcover"),
         args.save_dir.clone(),
         args.notes_dir.clone(),
-        polystnx_app::dirs::retroachievements_dir(),
         polystnx_app::dirs::config_dir(),
     ] {
         let _ = std::fs::create_dir_all(&dir);
@@ -229,6 +233,7 @@ fn main() -> Result<()> {
     migrate_old_data();
 
     let mut cfg = Config::load(args.config.as_deref())?;
+    polystnx_platform::tr::set_lang(cfg.lang);
     // Cards: os slots nascem VAZIOS em todo lançamento — inserir é sempre
     // manual, pelo modal de cards dentro da sessão (plan revision: "nunca
     // inserir MC ao inserir jogo, sempre deve inserir manual"). O
@@ -267,20 +272,14 @@ fn main() -> Result<()> {
     log::info!("{} rom(s) in roms/", catalog.counts()?);
 
     let mut plat = Platform::new().map_err(|e| anyhow!(e.to_string()))?;
-    plat.set_pad_map(cfg.padmap.clone());
+    plat.set_pad_map(0, cfg.padmap.clone());
+    plat.set_pad_map(1, cfg.padmap2.clone());
     // One window for the whole session — shelf and game both draw into it.
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, cfg.fullscreen)
+        .create_cabinet("PolyStnX", 1280, 800, cfg.fullscreen)
         .map_err(|e| anyhow!(e.to_string()))?;
     // A TV lembra o volume e o ajuste de imagem da última sessão.
-    cab.set_volume(cfg.tv_volume);
-    cab.set_composite(cfg.av_composto);
-    cab.set_picture(polystnx_platform::Picture {
-        brilho: cfg.tv_picture[0],
-        contraste: cfg.tv_picture[1],
-        cor: cfg.tv_picture[2],
-        nitidez: cfg.tv_picture[3],
-    });
+    polystnx_app::apply_tv_settings(&cfg, &mut cab);
     // DEBUG: autoplay — pula idle e estante, vai reto ao jogo. É o mesmo
     // mecanismo do lançamento por processo (abaixo) exposto para dev.
     if let Some(rom) = args.autoplay_rom.clone().or_else(|| {
@@ -319,35 +318,16 @@ fn main() -> Result<()> {
     }
     // Sem chiado de RF: o PSX é AV — a tela sem sinal é muda (o hiss
     // embutido da plataforma fica desligado para sempre).
-    // RetroAchievements, uma vez para todas as telas (início, estante, jogo):
-    // a logo oficial (favicon embutido) do badge e o badge em si — conta
-    // configurada = "RA ATIVADO" no queixo do que for que a tela esteja na TV.
-    if let Ok(icon) = image::load_from_memory(polystnx_app::RA_ICON_PNG) {
-        let icon = icon.to_rgba8();
-        cab.set_image(
-            polystnx_platform::RA_LOGO_IMG,
-            icon.width(),
-            icon.height(),
-            icon.as_raw(),
-        );
-    }
-    // O RA exige a conta conectada (senha na tela de configurações): sem o
-    // token Connect não há lógica das conquistas nem envio — só metadados.
-    // Reavaliado a cada volta das configurações: o login acontece com o app
-    // aberto, e selo/estante têm que religar na hora (sem reiniciar).
     let mut shelf_opts = ShelfOpts {
         order: args.order,
-        max_frames: None,
-        shot: None,
-        fade_in: None,
-        preset_filter: None,
-        ra: None,
+        theme: cfg.shelf_theme,
+        night_pick: cfg.night_pick,
+        ..Default::default()
     };
-    refresh_ra(&cfg, &mut cab, &mut shelf_opts);
 
     // Headless self-check: render one settings screen and exit.
     if let (Some(screen), Some(path)) = (&args.debug_settings, &args.shot) {
-        settings::capture_preview(&mut cab, &cfg, screen, path)?;
+        settings::capture_preview(&plat, &mut cab, &cfg, screen, path)?;
         log::info!("wrote {} (settings preview: {screen})", path.display());
         return Ok(());
     }
@@ -429,7 +409,6 @@ fn main() -> Result<()> {
                 if settings::run(&mut plat, &mut cab, &mut cfg)? {
                     break 'app;
                 }
-                refresh_ra(&cfg, &mut cab, &mut shelf_opts);
                 // "Renomear ROMs" muda os arquivos de lugar: sem reabrir o
                 // catálogo a estante ficaria apontando para nomes que não
                 // existem mais ("o jogo não abriu").
@@ -442,6 +421,9 @@ fn main() -> Result<()> {
         }
 
         'shelf: loop {
+            // O tema pode ter mudado nas configurações.
+            shelf_opts.theme = cfg.shelf_theme;
+            shelf_opts.night_pick = cfg.night_pick;
             let (rom, logo, cartridge, display_title) =
                 match shelf::run(&mut plat, &mut cab, &catalog, &shelf_opts)? {
                     Pick::Quit => break 'app,
@@ -454,7 +436,6 @@ fn main() -> Result<()> {
                         if quit {
                             break 'app;
                         }
-                        refresh_ra(&cfg, &mut cab, &mut shelf_opts);
                         catalog = open_catalog().with_context(|| "refreshing the catalog")?;
                         // A core download may have just finished.
                         core_path = args.core.clone().or_else(default_core_path);
@@ -477,7 +458,6 @@ fn main() -> Result<()> {
                             if quit {
                                 break 'app;
                             }
-                            refresh_ra(&cfg, &mut cab, &mut shelf_opts);
                             catalog = open_catalog().with_context(|| "refreshing the catalog")?;
                             core_path = args.core.clone().or_else(default_core_path);
                             cab.set_nameplate(&core_update::nameplate_text(core_path.as_deref()));
@@ -486,6 +466,24 @@ fn main() -> Result<()> {
                         Pick::Quit => break 'app,
                         _ => continue,
                     },
+                    // Como o histórico: o "voltar" do álbum é para a estante.
+                    Pick::Album => {
+                        match album::run(&mut plat, &mut cab, &args.notes_dir)? {
+                            Pick::Quit => break 'app,
+                            Pick::Settings => {
+                                if settings::run(&mut plat, &mut cab, &mut cfg)? {
+                                    break 'app;
+                                }
+                                core_path = args.core.clone().or_else(default_core_path);
+                                cab.set_nameplate(&core_update::nameplate_text(
+                                    core_path.as_deref(),
+                                ));
+                            }
+                            _ => {}
+                        }
+                        catalog = open_catalog().with_context(|| "refreshing the catalog")?;
+                        continue;
+                    }
                     Pick::Play {
                         rom,
                         wheel,
@@ -506,7 +504,7 @@ fn main() -> Result<()> {
             // "quadrado colorido" — que nunca foi estado 2D da Metal, e sim o
             // system_dir default apontando saves/ (BIOS nunca achada; corrigido
             // no parse_args). Recriar descartava o nameplate do arranque e o
-            // jogo voltava a mostrar só "PolystnX" no queixo, sem a versão do
+            // jogo voltava a mostrar só "PolyStnX" no queixo, sem a versão do
             // core. O caminho do Ligar sem disco sempre rodou no mesmo
             // cabinet, sem síntoma.
 
@@ -550,26 +548,45 @@ fn main() -> Result<()> {
             plat.set_game_session(false);
             plat.set_playing(false);
             match result {
+                // Disco fora: de volta à estante, que entra por cima da estática.
                 Ok(GameExit::Ejected { static_level }) => {
-                    idle_static = static_level;
-                    break 'shelf;
+                    cab.clear_panel();
+                    shelf_opts.fade_in = Some(static_level);
+                    continue 'shelf;
                 }
                 Ok(GameExit::Quit) => break 'app,
                 Err(e) => {
                     log::error!("o jogo não abriu: {e:#}");
                     let body = if !spec.rom.exists() {
-                        format!(
-                            "o arquivo do disco não está mais em {} — foi renomeado, movido ou \
-                             apagado. Volte à estante e use \"Atualizar\".",
-                            spec.rom.display()
+                        let at = spec.rom.display();
+                        tr!(
+                            format!(
+                                "the disc file is no longer at {at}: it was renamed, moved or \
+                                 deleted. Go back to the shelf and use \"refresh\"."
+                            ),
+                            format!(
+                                "o arquivo do disco não está mais em {at} — foi renomeado, movido \
+                                 ou apagado. Volte à estante e use \"Atualizar\"."
+                            )
                         )
                     } else {
-                        format!(
-                            "não deu para ligar este disco. confira se o arquivo é um disco de \
-                             PS1 válido (e se a BIOS está em bios/). {e:#}"
+                        tr!(
+                            format!(
+                                "this disc did not start. check that the file is a valid PS1 \
+                                 disc (and that the BIOS is in bios/). {e:#}"
+                            ),
+                            format!(
+                                "não deu para ligar este disco. confira se o arquivo é um disco \
+                                 de PS1 válido (e se a BIOS está em bios/). {e:#}"
+                            )
                         )
                     };
-                    if message_screen(&mut plat, &mut cab, "o jogo não abriu", &body)? {
+                    if message_screen(
+                        &mut plat,
+                        &mut cab,
+                        tr!("the game did not start", "o jogo não abriu"),
+                        &body,
+                    )? {
                         break 'app;
                     }
                     idle_static = idle::RESTING_STATIC;
@@ -597,32 +614,19 @@ fn main() -> Result<()> {
 /// screen instead of crashing the whole app (which used to happen at
 /// startup, before there was anything to download a core *from*). Returns
 /// `true` if the whole app should quit.
-/// (Re)avalia o estado do RA — selo no queixo e credenciais que a estante
-/// carrega. Chamado no arranque e a cada volta das configurações: o login
-/// por senha acontece com o app aberto, e sem isto o token novo só seria
-/// visto no próximo arranque (o RA "sumia" até reiniciar).
-fn refresh_ra(cfg: &Config, cab: &mut Cabinet, shelf_opts: &mut ShelfOpts) {
-    let on = !cfg.ra_user.is_empty() && cfg.ra_connect.is_some();
-    cab.set_ra_status(on.then_some(RaStatus {
-        hardcore: cfg.ra_hardcore,
-    }));
-    shelf_opts.ra = on.then(|| {
-        (
-            cfg.ra_user.clone(),
-            cfg.ra_token.clone(),
-            cfg.ra_connect.clone().unwrap_or_default(),
-        )
-    });
-}
-
 fn no_core_screen(plat: &mut Platform, cab: &mut Cabinet) -> Result<bool> {
     message_screen(
         plat,
         cab,
-        "núcleo não encontrado",
-        "para jogar é necessário o núcleo PCSX Rearmed: volte à tela inicial e \
-         clique em \"Baixar núcleo PCSX Rearmed\", baixe pelo menu de configurações \
-         ou coloque o arquivo em core/ à mão.",
+        tr!("core not found", "núcleo não encontrado"),
+        tr!(
+            "to play you need the PCSX Rearmed core: go back to the first screen and click \
+             \"Download the PCSX Rearmed core\", download it from the settings, or put the \
+             file in core/ yourself.",
+            "para jogar é necessário o núcleo PCSX Rearmed: volte à tela inicial e clique em \
+             \"Baixar núcleo PCSX Rearmed\", baixe pelo menu de configurações ou coloque o \
+             arquivo em core/ à mão."
+        ),
     )
 }
 
@@ -643,13 +647,10 @@ fn message_screen(plat: &mut Platform, cab: &mut Cabinet, title: &str, body: &st
         if let Some((x, y)) = m.click {
             let (ox, oy) = cab.window_to_output(x, y);
             cab.try_tv_click(ox, oy);
-            if cab.hit_close_button(ox, oy) {
-                return Ok(true);
-            }
-            if cab.hit_minimize_button(ox, oy) {
-                cab.minimize();
-            } else {
-                return Ok(false);
+            match cab.click_window_button(ox, oy) {
+                Some(WindowButton::Close) => return Ok(true),
+                Some(_) => {}
+                None => return Ok(false),
             }
         }
         if m.captured_key.is_some()
@@ -662,17 +663,17 @@ fn message_screen(plat: &mut Platform, cab: &mut Cabinet, title: &str, body: &st
             return Ok(false);
         }
         let render = |d: &mut Screen| {
-            d.text(40, 40, 2, (232, 232, 232), title);
-            d.text_wrapped(40, 90, 700, 1, (150, 150, 158), body);
-            d.text(
-                40,
-                d.size().1 as i32 - 40,
-                1,
-                (150, 150, 158),
-                "A, B, enter ou esc: voltar",
-            );
+            let mut p = d.pen(GLASS_W);
+            let mid = p.height() / 2.0;
+            p.caption(140.0, mid - 96.0, tr!("Notice", "Aviso"));
+            p.text(140.0, mid - 76.0, Ui::new(27.0, kit::INK).bold(), title);
+            let st = Ui::new(16.0, kit::LABEL);
+            for (i, line) in p.wrap(st, body, 566.0).iter().enumerate() {
+                p.text(140.0, mid - 26.0 + i as f32 * 25.0, st, line);
+            }
+            p.hints(140.0, mid + 108.0, &[(&["A"], tr!("got it", "entendi"))]);
         };
-        cab.frame_2d((18, 18, 20), render);
+        cab.frame_idle_2d((21, 18, 15), render);
         polystnx_app::runner::pace_ui(&mut next, frame, plat, cab);
     }
 }
@@ -697,7 +698,7 @@ fn install_panic_hook() {
                 .unwrap_or(0);
             let _ = writeln!(
                 f,
-                "--- PolystnX (unix {when}) v{}\n{info}\n{bt}",
+                "--- PolyStnX (unix {when}) v{}\n{info}\n{bt}",
                 env!("CARGO_PKG_VERSION")
             );
         }
@@ -754,7 +755,6 @@ fn migrate_old_data() {
         ]);
     }
     migrate_macos_bundle_sibling();
-    migrate_ra_out_of_saves();
     migrate_root_files_into_config();
 }
 
@@ -780,28 +780,6 @@ fn migrate_root_files_into_config() {
         match std::fs::rename(&src, &dst) {
             Ok(()) => log::info!("migrado: {item} -> config/{item}"),
             Err(e) => log::warn!("migrando {item} para config/: {e}"),
-        }
-    }
-}
-
-/// Plan revision: "dados do retroachievements da pasta save devem ficar em
-/// uma pasta 'retroachievements' na raiz - pasta save apenas são os saves
-/// dos jogos" — move os quatro itens do RA (`ra-cache/`, `ra-earned/`,
-/// `ra-progress/`, `ra-pending.jsonl`) de `saves/` para
-/// `retroachievements/`. Idempotente: só move quando o destino não existe
-/// (dois lados vivos = fica como está; nada do RA é sobrescrito).
-fn migrate_ra_out_of_saves() {
-    let ra = polystnx_app::dirs::retroachievements_dir();
-    let saves = polystnx_app::dirs::saves_dir();
-    for item in ["ra-cache", "ra-earned", "ra-progress", "ra-pending.jsonl"] {
-        let src = saves.join(item);
-        let dst = ra.join(item);
-        if !src.exists() || dst.exists() {
-            continue;
-        }
-        match std::fs::rename(&src, &dst) {
-            Ok(()) => log::info!("migrado: saves/{item} -> retroachievements/{item}"),
-            Err(e) => log::warn!("migrando saves/{item}: {e}"),
         }
     }
 }

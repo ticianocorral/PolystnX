@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 fn main() {
+    env_logger::init();
     let args: Vec<String> = std::env::args().collect();
     let pdf = PathBuf::from(&args[1]);
     let from: usize = args[2].parse().unwrap();
@@ -13,7 +14,12 @@ fn main() {
     let pages = polystnx_app::manual::page_count(&pdf).unwrap();
     println!("páginas: {pages}");
     for p in from..=to.min(pages) {
-        match polystnx_app::manual::render_page(&pdf, p, 800) {
+        // Numa thread nova, como os workers do app.
+        let page = {
+            let pdf = pdf.clone();
+            std::thread::spawn(move || polystnx_app::manual::render_page(&pdf, p, 800))
+        };
+        match page.join().unwrap() {
             Ok(Some(img)) => {
                 let out = format!("{prefix}-p{p:03}.png");
                 image::save_buffer(&out, &img.rgba, img.w, img.h, image::ColorType::Rgba8).unwrap();

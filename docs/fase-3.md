@@ -52,6 +52,6 @@ a do SNES Xperience**; muda o aparelho no bloco do painel.
 ## Falta para fechar a Fase 3
 
 - **Ícones e wordmark de arte final**: o wordmark atual é pixel-font
-  placeholder (troque `crates/app/assets/console_tag.png`); ícones de app
+  placeholder (`crates/app/assets/console_tag.png` agora é o nome na frente da TV); ícones de app
   idem (`packaging/`).
 - **480i sem warp**: decisão com jogo entrelaçado real na mão.

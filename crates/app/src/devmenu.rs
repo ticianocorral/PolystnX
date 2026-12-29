@@ -7,13 +7,14 @@
 //! cartridge/back-cover art) into the app root so a fresh install has
 //! something to play with.
 
+use polystnx_platform::tr;
 use std::io::Read;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use polystnx_platform::{Cabinet, MenuMode, MenuNav, Platform, Screen};
+use polystnx_platform::{kit, Cabinet, MenuMode, MenuNav, Platform, Screen, Ui, WindowButton};
 
 use crate::dirs;
 
@@ -39,44 +40,69 @@ enum InstallMsg {
     Failed(String),
 }
 
-const BG: (u8, u8, u8) = (18, 18, 20);
-const TEXT: (u8, u8, u8) = (232, 232, 232);
-const DIM: (u8, u8, u8) = (150, 150, 158);
-const GREEN: (u8, u8, u8) = (60, 230, 70);
+const BG: (u8, u8, u8) = (21, 18, 15);
+const DIM: kit::Rgb = kit::LABEL;
+const GREEN: kit::Rgb = (70, 224, 106);
 
-/// Same glyph metrics the platform font uses — `Screen::text` advances
-/// `GLYPH_W * scale` per char, `GLYPH_H * scale` per line.
-const CELL: i32 = 9;
+/// Os botões do menu nas medidas do vidro (846 de largura): instalar,
+/// desempenho e voltar — a mesma conta para desenhar e para o clique.
+const INSTALL: kit::Box4 = (168.0, 230.0, 510.0, 48.0);
+const PERF: kit::Box4 = (168.0, 290.0, 510.0, 48.0);
+const VOLTAR: kit::Box4 = (323.0, 470.0, 200.0, 44.0);
 
-/// The "voltar" button's rect in screen-buffer coordinates — the single
-/// source both the draw closure and the click hit-test use (same pattern as
-/// the idle setup screen's `setup_rects`).
-fn voltar_rect(w: u32, h: u32) -> (i32, i32, u32, u32) {
-    let (bw, bh) = (220u32, 44u32);
-    (
-        (w as i32 - bw as i32) / 2,
-        h as i32 - bh as i32 - 52,
-        bw,
-        bh,
-    )
+fn on_glass(b: kit::Box4, w: u32) -> (i32, i32, u32, u32) {
+    let k = w as f32 / kit::GLASS_W;
+    let r = |v: f32| (v * k).round();
+    (r(b.0) as i32, r(b.1) as i32, r(b.2) as u32, r(b.3) as u32)
 }
 
-/// The "instalar assets de exemplo" button's rect — the menu's one action.
-fn install_rect(w: u32, h: u32) -> (i32, i32, u32, u32) {
-    let (bw, bh) = (510u32, 44u32);
-    (
-        (w as i32 - bw as i32) / 2,
-        h as i32 / 2 - bh as i32 - 10,
-        bw,
-        bh,
-    )
-}
-
-/// O botão de alternar o painel de desempenho ("infos de desempenho"),
-/// logo abaixo do de instalar.
-fn perf_rect(w: u32, h: u32) -> (i32, i32, u32, u32) {
-    let (bw, bh) = (510u32, 44u32);
-    ((w as i32 - bw as i32) / 2, h as i32 / 2 + 10, bw, bh)
+fn draw(d: &mut Screen, sel: usize, busy: bool, perf: bool, status: &str, color: kit::Rgb) {
+    let mut p = d.pen(kit::GLASS_W);
+    p.caption(168.0, 150.0, tr!("Dev mode", "Modo dev"));
+    p.text(
+        168.0,
+        168.0,
+        Ui::new(27.0, kit::INK).bold(),
+        tr!("Tools", "Ferramentas"),
+    );
+    let perf_label = tr!(
+        format!(
+            "Performance info: {}",
+            if perf {
+                tr!("on", "ligado")
+            } else {
+                tr!("off", "desligado")
+            }
+        ),
+        format!(
+            "Infos de desempenho: {}",
+            if perf {
+                tr!("on", "ligado")
+            } else {
+                tr!("off", "desligado")
+            }
+        )
+    );
+    let rows = [
+        (
+            INSTALL,
+            tr!("Install the example assets", "Instalar assets de exemplo"),
+            !busy,
+        ),
+        (PERF, &perf_label, true),
+    ];
+    for (i, (b, label, on)) in rows.into_iter().enumerate() {
+        if i == sel && on {
+            p.accent(b, label, "A");
+        } else {
+            p.soft(b, label, "", on);
+        }
+    }
+    let st = Ui::new(14.0, color);
+    for (i, line) in p.wrap(st, status, 510.0).iter().enumerate() {
+        p.center(423.0, 366.0 + i as f32 * 21.0, st, line);
+    }
+    p.soft(VOLTAR, tr!("Back", "Voltar"), "B", true);
 }
 
 fn in_rect(x: i32, y: i32, r: (i32, i32, u32, u32)) -> bool {
@@ -93,7 +119,10 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet) -> Result<bool> {
     let mut rx: Option<Receiver<InstallMsg>> = None;
     // Status line under the button — hint while idle, live progress while
     // downloading, outcome afterwards (kept until the next attempt).
-    let mut status = String::from("baixa um pacote com uma rom e os assets dela");
+    let mut status = String::from(tr!(
+        "downloads a pack with one ROM and its assets",
+        "baixa um pacote com uma rom e os assets dela"
+    ));
     let mut status_color = DIM;
     let mut busy = false;
     // Seleção (gamepad): 0 = instalar, 1 = infos de desempenho. Clique
@@ -106,23 +135,32 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet) -> Result<bool> {
                 Ok(InstallMsg::Progress { downloaded, total }) => {
                     let mb = downloaded as f64 / 1_048_576.0;
                     status = match total {
-                        Some(t) => format!("baixando... {mb:.1}/{:.1} MB", t as f64 / 1_048_576.0),
-                        None => format!("baixando... {mb:.1} MB"),
+                        Some(t) => tr!(
+                            format!("downloading... {mb:.1}/{:.1} MB", t as f64 / 1_048_576.0),
+                            format!("baixando... {mb:.1}/{:.1} MB", t as f64 / 1_048_576.0)
+                        ),
+                        None => tr!(
+                            format!("downloading... {mb:.1} MB"),
+                            format!("baixando... {mb:.1} MB")
+                        ),
                     };
                 }
                 Ok(InstallMsg::Done(n)) => {
                     rx = None;
                     busy = false;
                     status_color = GREEN;
-                    status = format!(
-                        "instalado! {n} arquivos — clique atualizar na estante para ver o jogo"
+                    status = tr!(
+                        format!("installed! {n} files: click refresh on the shelf to see the game"),
+                        format!(
+                            "instalado! {n} arquivos — clique atualizar na estante para ver o jogo"
+                        )
                     );
                 }
                 Ok(InstallMsg::Failed(e)) => {
                     rx = None;
                     busy = false;
                     status_color = (240, 120, 110);
-                    status = format!("falha: {e}");
+                    status = tr!(format!("failed: {e}"), format!("falha: {e}"));
                 }
                 Err(TryRecvError::Disconnected) => {
                     rx = None;
@@ -158,18 +196,18 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet) -> Result<bool> {
             if let Some((x, y)) = m.click {
                 let (ox, oy) = cab.window_to_output(x, y);
                 cab.try_tv_click(ox, oy);
-                if cab.hit_close_button(ox, oy) {
+                if cab.click_window_button(ox, oy) == Some(WindowButton::Close) {
                     return Ok(true);
                 }
                 if let Some((sx, sy)) = cab.hit_screen_point(ox, oy) {
-                    let (w, h) = cab.screen_size();
-                    if in_rect(sx, sy, install_rect(w, h)) {
+                    let (w, _) = cab.glass_size();
+                    if in_rect(sx, sy, on_glass(INSTALL, w)) {
                         start = true;
                     }
-                    if in_rect(sx, sy, perf_rect(w, h)) {
+                    if in_rect(sx, sy, on_glass(PERF, w)) {
                         toggle_perf = true;
                     }
-                    if in_rect(sx, sy, voltar_rect(w, h)) {
+                    if in_rect(sx, sy, on_glass(VOLTAR, w)) {
                         return Ok(false);
                     }
                 }
@@ -181,9 +219,23 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet) -> Result<bool> {
             let on = !cab.perf_overlay();
             cab.set_perf_overlay(on);
             status_color = GREEN;
-            status = format!(
-                "infos de desempenho {} — aparece no topo da tv durante o jogo",
-                if on { "LIGADO" } else { "DESLIGADO" }
+            status = tr!(
+                format!(
+                    "performance info {}: shown at the top of the TV while playing",
+                    if on {
+                        tr!("ON", "LIGADO")
+                    } else {
+                        tr!("OFF", "DESLIGADO")
+                    }
+                ),
+                format!(
+                    "infos de desempenho {} — aparece no topo da tv durante o jogo",
+                    if on {
+                        tr!("ON", "LIGADO")
+                    } else {
+                        tr!("OFF", "DESLIGADO")
+                    }
+                )
             );
         }
         if start {
@@ -192,7 +244,7 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet) -> Result<bool> {
             rx = Some(r);
             busy = true;
             status_color = DIM;
-            status = "baixando...".to_string();
+            status = tr!("downloading...", "baixando...").to_string();
         }
 
         let status = status.clone();
@@ -201,64 +253,9 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet) -> Result<bool> {
         let sel = sel;
         let perf_on = cab.perf_overlay();
         let render = move |d: &mut Screen| {
-            let (w, h) = d.size();
-            // Botão selecionado acende (texto claro); o outro fica apagado —
-            // o mesmo padrão do menu de slots.
-            let (ix, iy, iw, ih) = install_rect(w, h);
-            let color = if busy {
-                DIM
-            } else if sel == 0 {
-                TEXT
-            } else {
-                DIM
-            };
-            let label = "instalar assets de exemplo";
-            d.outline(ix, iy, iw, ih, 2, (color.0, color.1, color.2, 255));
-            d.text(
-                ix + (iw as i32 - label.chars().count() as i32 * CELL * 2) / 2,
-                iy + (ih as i32 - 40) / 2,
-                2,
-                color,
-                label,
-            );
-
-            let (px, py, pw, ph) = perf_rect(w, h);
-            let pcolor = if sel == 1 { TEXT } else { DIM };
-            let plabel = format!(
-                "infos de desempenho: {}",
-                if perf_on { "LIGADO" } else { "DESLIGADO" }
-            );
-            d.outline(px, py, pw, ph, 2, (pcolor.0, pcolor.1, pcolor.2, 255));
-            d.text(
-                px + (pw as i32 - plabel.chars().count() as i32 * CELL * 2) / 2,
-                py + (ph as i32 - 40) / 2,
-                2,
-                pcolor,
-                &plabel,
-            );
-
-            // Uma linha centrada quando cabe (a dica/status são curtos); em
-            // tela estreita cai para text_wrapped na margem.
-            let single = status.chars().count() as i32 * CELL;
-            let status_y = (py + ph as i32).max(iy + ih as i32) + 18;
-            if single <= w as i32 - 40 {
-                d.text((w as i32 - single) / 2, status_y, 1, status_color, &status);
-            } else {
-                d.text_wrapped(40, status_y, w - 80, 1, status_color, &status);
-            }
-
-            let (bx, by, bw, bh) = voltar_rect(w, h);
-            d.outline(bx, by, bw, bh, 2, (TEXT.0, TEXT.1, TEXT.2, 255));
-            let label = "voltar";
-            d.text(
-                bx + (bw as i32 - label.chars().count() as i32 * CELL * 2) / 2,
-                by + (bh as i32 - 40) / 2,
-                2,
-                TEXT,
-                label,
-            );
+            draw(d, sel, busy, perf_on, &status, status_color);
         };
-        cab.frame_2d(BG, render);
+        cab.frame_idle_2d(BG, render);
         crate::runner::pace_ui(&mut next, frame, plat, cab);
     }
 }
@@ -278,9 +275,11 @@ fn try_install(
     tx: &mpsc::Sender<InstallMsg>,
 ) -> std::result::Result<usize, String> {
     if url.is_empty() {
-        return Err(
-            "pacote de exemplo ainda sem URL — defina EXEMPLO_ZIP_URL em devmenu.rs".to_string(),
-        );
+        return Err(tr!(
+            "the example pack has no URL yet: set EXEMPLO_ZIP_URL in devmenu.rs",
+            "pacote de exemplo ainda sem URL — defina EXEMPLO_ZIP_URL em devmenu.rs"
+        )
+        .to_string());
     }
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
@@ -300,7 +299,11 @@ fn try_install(
         }
         bytes.extend_from_slice(&buf[..n]);
         if bytes.len() > MAX_PACKAGE_BYTES as usize {
-            return Err("download maior que o esperado — abortado".to_string());
+            return Err(tr!(
+                "download larger than expected, stopped",
+                "download maior que o esperado — abortado"
+            )
+            .to_string());
         }
         let _ = tx.send(InstallMsg::Progress {
             downloaded: bytes.len() as u64,
@@ -357,13 +360,21 @@ fn install_bytes(
         if n > budget {
             drop(out);
             let _ = std::fs::remove_file(&dest);
-            return Err("pacote maior que o esperado ao descompactar — abortado".to_string());
+            return Err(tr!(
+                "pack larger than expected when unzipped, stopped",
+                "pacote maior que o esperado ao descompactar — abortado"
+            )
+            .to_string());
         }
         written += n;
         installed += 1;
     }
     if installed == 0 {
-        return Err("o zip não tem roms/ nem assets/ — formato inesperado".to_string());
+        return Err(tr!(
+            "the zip has no roms/ or assets/, unexpected format",
+            "o zip não tem roms/ nem assets/ — formato inesperado"
+        )
+        .to_string());
     }
     Ok(installed)
 }
@@ -371,39 +382,12 @@ fn install_bytes(
 /// Headless preview of the dev menu (dev/testing) — one frame captured
 /// through the tube into a BMP, exactly as `run` draws it.
 pub fn capture_preview(cab: &mut Cabinet, path: &std::path::Path) -> Result<()> {
-    let render = |d: &mut Screen| {
-        let (w, h) = d.size();
-        let (ix, iy, iw, ih) = install_rect(w, h);
-        let label = "instalar assets de exemplo";
-        d.outline(ix, iy, iw, ih, 2, (TEXT.0, TEXT.1, TEXT.2, 255));
-        d.text(
-            ix + (iw as i32 - label.chars().count() as i32 * CELL * 2) / 2,
-            iy + (ih as i32 - 40) / 2,
-            2,
-            TEXT,
-            label,
-        );
-        let hint = "baixa um pacote com uma rom e os assets dela";
-        d.text(
-            (w as i32 - hint.chars().count() as i32 * CELL) / 2,
-            iy + ih as i32 + 18,
-            1,
-            DIM,
-            hint,
-        );
-
-        let (bx, by, bw, bh) = voltar_rect(w, h);
-        d.outline(bx, by, bw, bh, 2, (TEXT.0, TEXT.1, TEXT.2, 255));
-        let label = "voltar";
-        d.text(
-            bx + (bw as i32 - label.chars().count() as i32 * CELL * 2) / 2,
-            by + (bh as i32 - 40) / 2,
-            2,
-            TEXT,
-            label,
-        );
-    };
-    cab.capture_2d(BG, render, path)
+    let hint = tr!(
+        "downloads a pack with one ROM and its assets",
+        "baixa um pacote com uma rom e os assets dela"
+    );
+    let render = |d: &mut Screen| draw(d, 0, false, false, hint, DIM);
+    cab.capture_idle_2d(BG, render, path)
         .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 

@@ -1,9 +1,9 @@
 //! Cheater Fish: o acessório de cheats antes do jogo, no estilo dos
 //! cartuchos de trapaça dos anos 90 (GameShark e companhia). Ao ligar o
-//! console com um disco que tem cheats, ele roda ANTES do jogo: uma tela de
-//! carregamento com o peixe de óculos e, direto, a lista dos cheats
-//! disponíveis para aquele jogo — liga/desliga cada um e escolhe "Start
-//! Game". O que ficou ligado é aplicado ao núcleo pelo chamador.
+//! console, ele roda ANTES do jogo: uma tela de carregamento com o peixe de
+//! óculos e, direto, a lista dos cheats disponíveis para aquele jogo —
+//! liga/desliga cada um e escolhe "Start Game". O que ficou ligado é aplicado
+//! ao núcleo pelo chamador. Sem cheats para o jogo, a lista dá lugar a um aviso.
 //!
 //! É só interface: o peixe não é um programa emulado (o disco do PS1 não
 //! tem um "cartucho de trapaça" para rodar antes). Mas as telas são
@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use polystnx_domain::CheatDef;
-use polystnx_platform::{Cabinet, MenuInput, MenuMode, MenuNav, PanelButton, Platform};
+use polystnx_platform::{
+    Cabinet, MenuInput, MenuMode, MenuNav, PanelButton, Platform, WindowButton,
+};
 
 use crate::psx_gpu::{Font, Gpu, Rgb};
 
@@ -379,6 +381,19 @@ pub fn render_list(
         }
         layout.rows.push((idx, ix, y, iw, row_h));
     }
+    // Jogo sem cheats na base: a tela abre mesmo assim e avisa, em vez de
+    // pular direto para o jogo sem explicação.
+    if defs.is_empty() {
+        let ey = list_top + 2 * (row_h + gap) + 12;
+        g.text_center(w / 2, ey, Font::List, SILVER_HI, "No Cheat Codes Available");
+        g.text_center(
+            w / 2,
+            ey + 24,
+            Font::Small,
+            INFO_TEXT,
+            "for this game in the database.",
+        );
+    }
     // A barra de rolagem.
     let sbx = px + pw - 18;
     g.rect(sbx, list_top, 6, list_h, (8, 10, 34));
@@ -427,7 +442,7 @@ pub fn render_list(
 /// por todo o tubo.
 pub fn present(cab: &mut Cabinet, g: &Gpu) {
     cab.update_live_image(FISH_IMG, g.w as u32, g.h as u32, &g.px);
-    let (bw, bh) = cab.shelf_buffer_size();
+    let (bw, bh) = cab.glass_size();
     cab.frame_idle_2d(BG, |d| d.image_fit(FISH_IMG, 0, 0, bw, bh));
 }
 
@@ -450,7 +465,7 @@ pub fn run(
     plat.prime_menu_edges();
     let started = Instant::now();
     let mut frame: u32 = 0;
-    let (iw, ih) = internal_size(cab.shelf_buffer_size());
+    let (iw, ih) = internal_size(cab.glass_size());
     let mut gpu = Gpu::new(iw, ih);
 
     // 1) Carregamento: o peixe, o nome do jogo e a barra enchendo.
@@ -462,7 +477,7 @@ pub fn run(
         if let Some((x, y)) = m.click {
             let (ox, oy) = cab.window_to_output(x, y);
             cab.try_tv_click(ox, oy);
-            if cab.hit_close_button(ox, oy) {
+            if cab.click_window_button(ox, oy) == Some(WindowButton::Close) {
                 return Ok(FishOutcome::Quit);
             }
             if let Some(out) = console_click(cab, ox, oy) {
@@ -494,18 +509,16 @@ pub fn run(
         if let Some((x, y)) = m.click {
             let (ox, oy) = cab.window_to_output(x, y);
             cab.try_tv_click(ox, oy);
-            if cab.hit_close_button(ox, oy) {
+            if cab.click_window_button(ox, oy) == Some(WindowButton::Close) {
                 return Ok(FishOutcome::Quit);
             }
             if let Some(out) = console_click(cab, ox, oy) {
                 return Ok(out);
             }
-            if cab.hit_minimize_button(ox, oy) {
-                cab.minimize();
-            } else if let Some((sx, sy)) = cab.hit_screen_point(ox, oy) {
+            if let Some((sx, sy)) = cab.hit_screen_point(ox, oy) {
                 log::debug!("cheater fish: clique janela ({x},{y}) → tubo ({sx},{sy})");
                 // Do tubo (pixels de tela) para o quadro interno.
-                let (bw, _) = cab.shelf_buffer_size();
+                let (bw, _) = cab.glass_size();
                 let k = bw as f32 / gpu.w as f32;
                 let (cx, cy) = ((sx as f32 / k) as i32, (sy as f32 / k) as i32);
                 for &(idx, rx, ry, rw, rh) in &layout.rows {
@@ -526,8 +539,10 @@ pub fn run(
                 MenuNav::Home => sel = 0,
                 MenuNav::End => sel = total - 1,
                 MenuNav::Confirm => activate = Some(sel),
-                // B: começa o jogo com o que estiver ligado.
-                MenuNav::Back => return Ok(FishOutcome::Start),
+                // B ou START: começa o jogo com o que estiver ligado.
+                MenuNav::Back | MenuNav::Start => return Ok(FishOutcome::Start),
+                MenuNav::X | MenuNav::Y | MenuNav::Select | MenuNav::TabPrev | MenuNav::TabNext => {
+                }
             }
         }
         if let Some(idx) = activate {

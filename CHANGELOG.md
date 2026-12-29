@@ -4,6 +4,130 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/);
 versionamento por [SemVer 2.0.0](https://semver.org/lang/pt-BR/). O workspace
 inteiro compartilha uma versão (`[workspace.package]` em `Cargo.toml`).
 
+## [Não lançado]
+
+## [3.0.1] - 2026-12-29
+
+### Adicionado
+- **Tema "console PS1" na estante**, só do PolyStnX: prateleiras no plástico
+  cinza do console, com grelhas e LED, e o fundo da BIOS: o clarão azul com
+  as esferas (`shelf_theme = "ps1"`). É o padrão em instalações
+  novas; quem já usa o app fica com o tema que está no cfg.
+- **Menu do jogo no controle**: segurar Select+Start por quase um segundo abre,
+  na TV, o que antes só o mouse alcançava: ligar e desligar, salvar e carregar
+  estados, prints, notas, memory cards, ANALOG, tampa, Reset, voltar à estante e
+  sair. Com um controle ligado, uma dica aparece ao entrar no jogo. O toque
+  rápido em Select+Start não abre mais o caderno; ele está no menu.
+- O analógico esquerdo anda nos menus, como o direcional.
+
+### Mudado
+- **Botão "Jogar"** no painel da estante, logo abaixo da logo. Clicar de novo na
+  capa não liga mais o jogo: o clique só escolhe. No histórico é igual, com a
+  logo do jogo da linha no painel. No controle, o A continua jogando.
+- Tirar o disco (OPEN/CLOSE com o console desligado) volta para a estante, não
+  mais para a tela inicial.
+- **Manual do console com letra grande**: as páginas agora são deitadas, na
+  proporção da TV, com a fonte do app e um índice com o número das páginas.
+- Jogo sem cheats na base: o Cheater Fish abre mesmo assim e avisa "No Cheat
+  Codes Available". Antes, o jogo começava direto, sem explicação.
+
+### Corrigido
+- Logos escuras ganham um contorno claro e não somem mais no fundo do painel,
+  como no SixteeN.
+- O nome aparece como **PolyStnX** (P, S e X maiúsculos) na frente da TV, nos
+  textos do app, no manual do console, no site e nos pacotes. A pasta de dados e
+  os links do GitHub não mudam.
+
+### Removido
+- Limpeza do que não era mais usado: o filtro `snes_ntsc`, a identificação de
+  ROMs de SNES, o chiado de TV fora do ar (que já não tocava), geradores de
+  tabelas antigas, exemplos de diagnóstico e imagens sem uso. Nada muda no uso
+  do app.
+
+## [3.0.0] - 2026-12-28
+
+A sala inteira redesenhada, no estilo do SixteeN, e o fim do
+RetroAchievements. A versão pula da 1.4 para a 3.0 para acompanhar a do
+SixteeN.
+
+### Mudado
+- **Tudo dentro da TV**: a estante, as configurações, o caderno, os memory
+  cards, o histórico e os avisos agora abrem no tubo, com a mesma curva da
+  imagem do jogo. O vidro tem o mesmo tamanho em todas as telas.
+- **TV nova**: moldura escura com alto-falantes, logo pequena à esquerda e uma bandeja
+  com o AV 1, volume, menu e power. Os plugues amarelo, branco e vermelho
+  entram de frente nas tomadas, com os cabos pretos caindo até o pé da TV.
+- **Imagem maior**: a faixa de botões da TV e as molduras encolheram, e a tela
+  do jogo cresceu 6% em 1280×800 e 8% em 1920×1080 (na largura e na altura).
+- **Painel novo à direita**: comandos do jogo, notas fixadas, relógio da
+  sessão e o console, com o corpo de plástico claro (leitor, RESET, POWER,
+  OPEN, controle e memory card). A tampa do CD não tem mais o logo. Em 1080p
+  os comandos ficam em duas linhas de dois.
+- **Nota e duração na estante**: IGDB e HowLongToBeat em dois blocos lado a
+  lado, com os logos, como no SixteeN.
+- **Notas e prints fixados**: dá para fixar vários e passar de um para o
+  outro com as setas do painel. Os prints aparecem inteiros, sem corte.
+- **Estante no padrão do SixteeN**: os favoritos numa faixa no alto e todos os
+  jogos num móvel de três prateleiras, com quatro jogos em cada. No controle, X
+  marca favorito, Y abre o álbum, SELECT o histórico e START as configurações; L1/R1 mudam de página,
+  L2/R2 trocam a aba do painel, e o direcional chega ao cabeçalho e ao painel.
+- **Configurações, caderno e diálogos** com as medidas, os botões e a legenda
+  do SixteeN. O caderno abre sobre o jogo escurecido.
+- **Memory cards**: a tela mostra os 15 blocos de cada card e os saves que
+  estão neles.
+- Textos com as fontes Inter e VT323, nítidos em telas Retina e em 1080p.
+- Botões redondos e cantos com a borda suave em toda a volta, sem degraus.
+- Manual do console refeito com as telas novas.
+
+### Adicionado
+- **Álbum de prints**: as capturas de todos os jogos numa tela só, com filtro
+  por jogo e a foto grande.
+- **Temas da estante**: móvel de madeira, expositor de metal, rack de som,
+  quarto anos 90 e fliperama (`shelf_theme` no cfg).
+- **Um arquivo por jogo (`.poly`)**: os discos, a capa, o disco, o logo, a
+  contracapa, o manual e as infos num arquivo só. O botão "Criar .poly" do
+  painel da estante monta e confere o arquivo; os discos soltos vão para
+  `backup/roms/`, sem apagar nada. Saves, notas e tempo de jogo continuam
+  valendo. O jogo abre direto do arquivo, sem extrair (só os discos 2 em
+  diante vão para `cache/discos/`).
+- **Sugestão da noite**: um botão no alto da estante sorteia um jogo, com
+  preferência pelos nunca jogados e pelos parados há mais tempo. Liga em
+  Configurações > Estante (`night_pick`).
+- **Cheats da região certa**: o Cheater Fish escolhia a lista mais comprida do
+  jogo, que podia ser a alemã num disco americano. Agora
+  segue a região do disco. A base foi atualizada (de 1311 para 1577 jogos) e
+  os acentos quebrados foram corrigidos.
+- **Manuais como no SixteeN**: o PDF é desenhado pelo pdfium, que vai junto
+  no app, então abrem também os escaneados em JPEG 2000/JBIG2 e os de texto.
+  O manual também pode ser uma pasta com uma imagem por página
+  (`assets/manual/<jogo>/001.jpg`) ou uma imagem só, e entra no `.poly`.
+- **Tela de controles**: o controle do PlayStation desenhado na TV, com a tecla
+  ou o botão de cada comando. Configura tudo em sequência, testa ao vivo e
+  volta ao padrão. L2 e R2 agora podem ser os gatilhos do controle.
+- **Dois jogadores**: o segundo controle volta a jogar, na entrada 2, com o
+  próprio mapa de botões (`[gamepad2]`).
+- **Teclado na tela**: quem está no controle escreve na busca, no caderno, no
+  nome dos prints e no nome dos memory cards.
+- **Som de TV antiga**: o jogo pode sair pelo alto-falante da TV, em mono; o
+  chiado do flyback e o burn-in do tubo são opcionais; e o vidro estala quando
+  a TV esquenta e esfria.
+- **Inglês**: Configurações > Sistema > Idioma (`lang`). O português continua
+  de fábrica. O manual do console segue só em português.
+- Comando `poly`: `criar`, `listar`, `conferir`, `por`, `tirar` e `extrair`.
+
+### Removido
+- A faixa "jogados recentemente" da estante.
+- **RetroAchievements**: a seção "conquistas" das configurações, o selo e o
+  aviso na TV, o som, o botão e o progresso na estante e no painel. Save
+  states e cheats não têm mais bloqueio de hardcore. As chaves `ra_*` de um
+  cfg antigo são ignoradas, e a pasta `retroachievements/` pode ser apagada.
+
+### Corrigido
+- **O PCSX Rearmed não pede mais atualização para sempre**: o aviso comparava
+  o núcleo com o último commit do projeto original, que o download do app (um
+  build fixo e conferido) nunca alcança. Agora só acende quando o núcleo
+  instalado não é o build desta versão do app.
+
 ## [1.4.1-beta] - 2026-11-11
 
 Retoques do console e do Cheater Fish, filtro AV e o ANALOG de verdade.

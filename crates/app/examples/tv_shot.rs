@@ -7,10 +7,10 @@
 fn main() -> anyhow::Result<()> {
     let plat = polystnx_platform::Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     cab.set_nameplate(&format!(
-        "PolystnX v{}\nPCSX Rearmed r26",
+        "PolyStnX v{}\nPCSX Rearmed r26",
         env!("CARGO_PKG_VERSION")
     ));
     // `off K` fotografa o desligar K quadros depois do clique (n=240);

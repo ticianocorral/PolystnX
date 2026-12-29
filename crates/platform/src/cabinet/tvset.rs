@@ -1,17 +1,10 @@
 //! A TV do gabinete: botões físicos do queixo (POWER, VOL-/VOL+), o estado
 //! ligada/desligada com a animação do tubo (aquece, colapsa, vidro morto),
 //! o volume e o OSD de barrinhas. Portado do SixteeN — sem o seletor de
-//! canal: o PolystnX entra pela entrada AV, então não há CH.
+//! canal: o PolyStnX entra pela entrada AV, então não há CH.
 
+use super::kit::*;
 use super::*;
-
-/// O prateado das TVs antigas — a gravação dos botões do queixo.
-pub(super) const PRATA_HI: (u8, u8, u8) = (234, 236, 242);
-pub(super) const PRATA_INK_DIM: (u8, u8, u8) = (168, 170, 178);
-/// O LED verde do POWER, aceso só com a TV ligada.
-const LED_TV_ON: (u8, u8, u8) = (64, 220, 96);
-const LED_TV_ON_HI: (u8, u8, u8) = (170, 255, 190);
-const LED_OFF: (u8, u8, u8) = (56, 26, 26);
 
 /// O menu OSD fecha sozinho depois disso sem mexer.
 const MENU_IDLE: Duration = Duration::from_secs(6);
@@ -80,213 +73,16 @@ pub enum TvPhase {
     WarmUp { t: f32 },
 }
 
-/// O que o queixo precisa saber do estado da TV para se desenhar.
-#[derive(Clone, Copy)]
-pub(super) struct ChinLook {
-    pub on: bool,
-}
-
-/// A geometria da fileira de controles do queixo.
-struct ChinRow {
-    key_h: i32,
-    pw: i32,
-    menu_w: i32,
-    vol_w: i32,
-}
-
-impl ChinRow {
-    fn new(chin_h: i32) -> Self {
-        let key_h = (chin_h as f32 * 0.34).round() as i32;
-        let pw = ((key_h + 12) as f32 * 0.58).round() as i32;
-        let key_w = (GLYPH_W as i32 * 3).max(38);
-        let menu_w = GLYPH_W as i32 * 4 + 14;
-        let vol_w = GLYPH_W as i32 * 3 + 8 + 6 + key_w * 2;
-        ChinRow {
-            key_h,
-            pw,
-            menu_w,
-            vol_w,
-        }
-    }
-}
-
-/// Até onde os avisos do queixo (versão, RA, OSD) podem ir pela direita:
-/// a margem de sempre, ou antes da fileira de controles da TV — o que vier
-/// primeiro. Sem controles (queixo curto), só a margem.
-pub(super) fn chin_right(screen: Rect, out_h: u32, margin: i32) -> i32 {
-    let right = screen.right() - margin;
-    let chin_h = out_h as i32 - screen.bottom();
-    if chin_h < 40 {
-        return right;
-    }
-    let g = ChinRow::new(chin_h);
-    if g.key_h < 14 {
-        return right;
-    }
-    let pcx = screen.right() - g.pw / 2 - 26;
-    let controls_left = pcx - g.pw / 2 - 14 - g.menu_w - 18 - g.vol_w;
-    right.min(controls_left - 16)
-}
-
-/// A marca "PolyStnX" prateada (arte pronta, RGBA vazado, gerada por
+/// O nome "PolyStnX" da frente da TV (arte pronta, RGBA vazado, gerada por
 /// `examples/gen_brand.rs`) — embutida e registrada no mapa de imagens no
-/// primeiro frame; o queixo a desenha no meio, sob o vidro.
-const BRAND_LOGO_ID: u64 = u64::MAX - 20;
-const BRAND_LOGO_W: u32 = 522;
-const BRAND_LOGO_H: u32 = 158;
+/// primeiro frame; o queixo a desenha ao lado do símbolo.
+pub(super) const BRAND_LOGO_ID: u64 = u64::MAX - 20;
+const BRAND_LOGO_W: u32 = 272;
+const BRAND_LOGO_H: u32 = 79;
 const BRAND_LOGO_RGBA: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/src/assets/brand_polystnx.rgba"
 ));
-/// Espaço que o selo do RA e o OSD do queixo (da direita, até antes dos
-/// controles) podem querer: com eles na tela a marca cede.
-const BRAND_RESERVE_RA: i32 = 250;
-
-/// Onde a marca prateada mora no queixo: centralizada sob o vidro, ou
-/// empurrada para a esquerda quando a fileira de controles (e o espaço
-/// reservado à direita) chega até ela — e fora (`None`) se nem assim couber
-/// sem pisar na versão impressa no canto esquerdo.
-fn brand_logo_rect(screen: Rect, out_h: u32, reserve_right: i32) -> Option<Rect> {
-    let chin_top = screen.bottom();
-    let chin_h = out_h as i32 - chin_top;
-    if chin_h < 40 {
-        return None;
-    }
-    let ratio = BRAND_LOGO_W as f32 / BRAND_LOGO_H as f32;
-    let bh = (chin_h as f32 * 0.42).round() as i32;
-    let bw = (bh as f32 * ratio).round() as i32;
-    let mut x = screen.left() + (screen.width() as i32 - bw) / 2;
-    let row = ChinRow::new(chin_h);
-    if row.key_h >= 14 {
-        let pcx = screen.right() - row.pw / 2 - 26;
-        let controls_left = pcx - row.pw / 2 - 14 - row.menu_w - 18 - row.vol_w;
-        x = x.min(controls_left - 16 - reserve_right - bw);
-    }
-    // A versão do app e do núcleo, no canto esquerdo do queixo.
-    let version_right = screen.left() + GLYPH_W as i32 * 22;
-    (x >= version_right).then(|| Rect::new(x, chin_top + (chin_h - bh) / 2, bw as u32, bh as u32))
-}
-
-/// Os controles físicos do queixo: POWER (retângulo vertical com o símbolo
-/// ⏻ e o LED verde ao lado) e o par VOL-/VOL+ com o rótulo gravado. Só
-/// controles — o plástico do queixo já vem do bezel.
-pub(super) fn draw_tv_chin_controls(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    screen: Rect,
-    out_h: u32,
-    look: ChinLook,
-) -> TvChinControls {
-    let on = look.on;
-    // O queixo é a faixa entre o fim do vidro e o fim do canvas.
-    let chin_top = screen.bottom();
-    let chin_h = out_h as i32 - chin_top;
-    if chin_h < 40 {
-        return TvChinControls::offscreen(); // queixo curto demais: sem controles
-    }
-    let g = ChinRow::new(chin_h);
-    let key_h = g.key_h;
-    if key_h < 14 {
-        return TvChinControls::offscreen();
-    }
-    let key_w = (GLYPH_W as i32 * 3).max(38);
-    let pair_gap = 6;
-    let group_gap = 18;
-    let cy = chin_top + chin_h / 2;
-    let ink = if on { PRATA_HI } else { PRATA_INK_DIM };
-
-    // POWER: retângulo vertical com o símbolo ⏻ (aro grosso com vão no
-    // topo + traço com ponta redonda), LED verde do ladinho.
-    let ph = key_h + 12;
-    let pw = g.pw;
-    let pcx = screen.right() - pw / 2 - 26;
-    let pcy = cy;
-    let prect = Rect::new(pcx - pw / 2, pcy - ph / 2, pw as u32, ph as u32);
-    draw_dark_key(canvas, prect, on);
-    let r_out = pw as f32 * 0.30;
-    let r_in = r_out - 2.5;
-    let pc_y = pcy + 2;
-    canvas.set_draw_color(Color::RGB(ink.0, ink.1, ink.2));
-    let gap = std::f32::consts::PI / 5.0;
-    let steps = 40;
-    for i in 0..=steps {
-        let a = gap + (std::f32::consts::TAU - 2.0 * gap) * (i as f32 / steps as f32);
-        for rr in [r_in, (r_in + r_out) / 2.0, r_out] {
-            let x = pcx as f32 + a.sin() * rr;
-            let y = pc_y as f32 - a.cos() * rr;
-            let _ = canvas.fill_rect(Rect::new(x.round() as i32 - 1, y.round() as i32, 2, 2));
-        }
-    }
-    let stem_top = (pc_y as f32 - r_out - 3.0) as i32;
-    let stem_h = (r_out + 4.0) as i32;
-    let _ = canvas.fill_rect(Rect::new(pcx - 1, stem_top, 2, stem_h as u32));
-    let _ = canvas.fill_rect(Rect::new(pcx - 2, stem_top + stem_h - 1, 3, 1));
-
-    // LED verde do ladinho, aceso só com a TV ligada.
-    let led_cx = screen.right() - 12;
-    if on {
-        draw_led_color(canvas, led_cx, cy - 6, 12, true, LED_TV_ON, LED_TV_ON_HI);
-    }
-
-    // MENU, colado à esquerda do POWER: a porta para o menu de imagem.
-    let menu = Rect::new(
-        pcx - pw / 2 - 14 - g.menu_w,
-        cy - key_h / 2,
-        g.menu_w as u32,
-        key_h as u32,
-    );
-    draw_dark_key(canvas, menu, on);
-    draw_text_absolute(
-        canvas,
-        font,
-        menu.x() + 7,
-        menu.y() + (menu.height() as i32 - GLYPH_H as i32) / 2,
-        TextStyle::new(1.0, ink),
-        "MENU",
-        usize::MAX,
-    );
-
-    // O par do volume, com o rótulo inline — - e + em prata.
-    let left_x = menu.x() - group_gap - g.vol_w;
-    let label = "VOL";
-    let lw = GLYPH_W as i32 * label.chars().count() as i32;
-    draw_text_absolute(
-        canvas,
-        font,
-        left_x,
-        cy - GLYPH_H as i32 / 2,
-        TextStyle::new(1.0, ink),
-        label,
-        usize::MAX,
-    );
-    let vol_down = Rect::new(left_x + lw + 8, cy - key_h / 2, key_w as u32, key_h as u32);
-    let vol_up = Rect::new(
-        vol_down.x() + pair_gap + key_w,
-        vol_down.y(),
-        key_w as u32,
-        key_h as u32,
-    );
-    for (r, glyph) in [(vol_down, "-"), (vol_up, "+")] {
-        draw_dark_key(canvas, r, on);
-        let tw = GLYPH_W as i32 * glyph.chars().count() as i32;
-        draw_text_absolute(
-            canvas,
-            font,
-            r.x() + (r.width() as i32 - tw) / 2,
-            r.y() + (r.height() as i32 - GLYPH_H as i32) / 2,
-            TextStyle::new(1.0, ink),
-            glyph,
-            usize::MAX,
-        );
-    }
-
-    TvChinControls {
-        vol_down,
-        vol_up,
-        power: prect,
-        menu,
-    }
-}
 
 /// Um disco com alpha em coordenadas absolutas — o halo do afterglow do
 /// tubo (usado pelo vidro da fase, estático e gameplay).
@@ -362,195 +158,62 @@ pub(super) fn dead_glass_rgba(w: u32, h: u32) -> Vec<u8> {
 /// sobrevive a um reset dos alvos do renderer.
 pub(super) struct DeadGlass {
     pub size: (u32, u32),
-    pub tex: Texture,
+    pub tex: Tex,
 }
 
-/// Uma tecla de plástico escuro do queixo — o mesmo plástico da saia do
-/// seletor de canal: 1px de assento quase preto em volta, a face caindo
-/// do cinza de cima para o quase preto de baixo, um fio de luz no lábio
-/// de cima e o de baixo afundado. O rótulo (prateado) é do caller.
-pub(super) fn draw_dark_key(canvas: &mut WindowCanvas, rect: Rect, on: bool) {
-    let w = rect.width() as i32;
-    let h = rect.height() as i32;
-    let (x, y) = (rect.x(), rect.y());
-    canvas.set_draw_color(Color::RGB(10, 10, 12));
-    let _ = canvas.fill_rect(rect);
-    let (top, bot, lip) = if on {
-        ((88, 89, 96), (30, 30, 34), (128, 130, 138))
-    } else {
-        ((60, 61, 68), (20, 20, 23), (84, 86, 94))
-    };
-    for row in 1..h - 1 {
-        let inset = 1 + corner_inset(row - 1, h - 2, 2);
-        let t = row - 1; // 0..h-2 dentro da face
-        let c = if t == 0 {
-            lip
-        } else if t >= h - 3 {
-            (16, 16, 19)
-        } else {
-            lerp_rgb(top, bot, t as f32 / (h - 2) as f32)
-        };
-        canvas.set_draw_color(Color::RGB(c.0, c.1, c.2));
-        let _ = canvas.fill_rect(Rect::new(x + inset, y + row, (w - 2 * inset) as u32, 1));
-    }
-}
-
-/// Horizontal inset of scanline `row` in a bar `h` rows tall with corner
-/// radius `radius` — quarter-circle steps, the same fake-a-circle trick
-/// `draw_led` uses, stacked into whole rows here. Clamped so a bar can never
-/// be narrower than its own radius.
-pub(super) fn corner_inset(row: i32, h: i32, radius: i32) -> i32 {
-    let r = radius.min(h / 2).max(0);
-    let from_end = row.min(h - 1 - row);
-    if from_end >= r {
-        return 0;
-    }
-    let dx = r - from_end;
-    r - ((r * r - dx * dx) as f32).sqrt().floor() as i32
-}
-
-/// O mesmo LED com cor própria — o queixo da TV usa o verde da foto do
-/// painel real, o console continua no vermelho.
-pub(super) fn draw_led_color(
-    canvas: &mut WindowCanvas,
-    center_x: i32,
-    top: i32,
-    size: i32,
-    lit: bool,
-    on: (u8, u8, u8),
-    on_hi: (u8, u8, u8),
-) {
-    let (r, g, b) = if lit { on } else { LED_OFF };
-    canvas.set_draw_color(Color::RGB(r, g, b));
-    // Four rows, widening then narrowing (roughly 60/90/90/60% of `size`) —
-    // a softer step than a plain narrow/wide/narrow, so it reads as a round
-    // dot instead of a plus sign at this small a scale.
-    let step = (size / 4).max(1);
-    let widths = [size * 3 / 5, size * 9 / 10, size * 9 / 10, size * 3 / 5];
-    for (i, w) in widths.into_iter().enumerate() {
-        let w = w.max(2);
-        let h = if i == widths.len() - 1 {
-            (size - step * i as i32).max(1)
-        } else {
-            step
-        };
-        let _ = canvas.fill_rect(Rect::new(
-            center_x - w / 2,
-            top + step * i as i32,
-            w as u32,
-            h as u32,
-        ));
-    }
-    if lit {
-        canvas.set_draw_color(Color::RGB(on_hi.0, on_hi.1, on_hi.2));
-        let hi = (size / 4).max(1) as u32;
-        let hi_x = center_x - (size * 3 / 10);
-        let _ = canvas.fill_rect(Rect::new(hi_x, top + step, hi, hi));
-    }
-}
-
-fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
-    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    (l(a.0, b.0), l(a.1, b.1), l(a.2, b.2))
-}
-
-/// O menu de imagem dos anos 90: letras verdes grandes com sombra, o item
-/// em ajuste aceso e os outros apagados, cada um com a barrinha de
-/// segmentos e o número.
-pub(super) fn draw_picture_menu(
-    canvas: &mut WindowCanvas,
-    font: &mut Texture,
-    screen: Rect,
-    picture: Picture,
-    selected: usize,
-) {
-    let scale = if screen.height() >= 520 { 2 } else { 1 };
-    let cell_w = (GLYPH_W * scale) as i32;
-    let row = (GLYPH_H * scale) as i32 + 10;
-    let x = screen.x() + 40;
-    let mut y = screen.y() + 40;
-    let dim = (36, 150, 48);
-    let shadow = (12, 14, 12);
-    let text = |canvas: &mut WindowCanvas, font: &mut Texture, x: i32, y: i32, c, s: &str| {
-        draw_text_absolute(
-            canvas,
-            font,
-            x + 2,
-            y + 2,
-            TextStyle::new(scale as f32, shadow),
-            s,
-            usize::MAX,
-        );
-        draw_text_absolute(
-            canvas,
-            font,
-            x,
-            y,
-            TextStyle::new(scale as f32, c),
-            s,
-            usize::MAX,
-        );
-    };
-    text(canvas, font, x, y, OSD_GREEN, "IMAGEM");
-    y += row + 6;
-    let label_cols = 11;
-    let segs = 20;
-    let seg_w = (6 * scale) as i32;
-    let seg_h = (GLYPH_H * scale) as i32 / 2;
+/// O menu de imagem dos anos 90: letras verdes de visor, o item em ajuste
+/// aceso e os outros apagados, cada um com a barrinha de segmentos e o
+/// número. `p` está nas medidas do vidro (846 de largura).
+fn draw_picture_menu(p: &mut Pen, picture: Picture, selected: usize) {
+    const DIM: Rgb = (44, 168, 72);
+    const SEGS: i32 = 20;
+    let x = 70.0;
+    // A placa escura atrás: verde sobre um jogo claro não se lê.
+    p.rra((x - 22.0, 46.0, 596.0, 290.0), 6.0, (0, 0, 0), 165);
+    osd_text(p, x, 62.0, 44.0, OSD_GREEN, tr!("PICTURE", "IMAGEM"));
+    let mut y = 118.0;
     for item in 0..Picture::ITEMS {
         let on = item == selected;
-        let c = if on { OSD_GREEN } else { dim };
-        let mark = if on { ">" } else { " " };
-        text(
-            canvas,
-            font,
-            x,
-            y,
-            c,
-            &format!("{mark}{}", Picture::label(item)),
-        );
+        let c = if on { OSD_GREEN } else { DIM };
+        let mark = if on { "> " } else { "  " };
+        osd_text(p, x, y, 34.0, c, &format!("{mark}{}", Picture::label(item)));
         let v = picture.get(item);
-        let bx = x + cell_w * (label_cols + 1);
-        let by = y + ((GLYPH_H * scale) as i32 - seg_h) / 2;
-        let lit = (v as i32 * segs + 50) / 100;
-        for s in 0..segs {
-            let sx = bx + s * (seg_w + 2);
-            canvas.set_draw_color(Color::RGB(shadow.0, shadow.1, shadow.2));
-            let _ = canvas.fill_rect(Rect::new(sx + 2, by + 2, seg_w as u32, seg_h as u32));
-            let col = if s < lit { c } else { (20, 34, 22) };
-            canvas.set_draw_color(Color::RGB(col.0, col.1, col.2));
-            let _ = canvas.fill_rect(Rect::new(sx, by, seg_w as u32, seg_h as u32));
+        let lit = (v as i32 * SEGS + 50) / 100;
+        for s in 0..SEGS {
+            let c = if s < lit { c } else { (20, 34, 22) };
+            p.rr((x + 220.0 + s as f32 * 14.0, y + 9.0, 11.0, 18.0), 0.0, c);
         }
-        text(
-            canvas,
-            font,
-            bx + segs * (seg_w + 2) + 10,
-            y,
-            c,
-            &format!("{v:3}"),
-        );
-        y += row;
+        let nx = x + 230.0 + SEGS as f32 * 14.0;
+        osd_text(p, nx, y, 34.0, c, &format!("{v:3}"));
+        y += 42.0;
     }
-    y += 6;
-    let hint = "MENU: próximo   VOL -/+: ajusta";
-    draw_text_absolute(
-        canvas,
-        font,
-        x + 1,
-        y + 1,
-        TextStyle::new(1.0, shadow),
-        hint,
-        usize::MAX,
-    );
-    draw_text_absolute(
-        canvas,
-        font,
+    osd_text(
+        p,
         x,
-        y,
-        TextStyle::new(1.0, dim),
-        hint,
-        usize::MAX,
+        y + 10.0,
+        24.0,
+        DIM,
+        tr!(
+            "MENU: next   VOL -/+: adjust",
+            "MENU: próximo   VOL -/+: ajusta"
+        ),
     );
+}
+
+/// As barrinhas do volume no pé do vidro, na mesma letra do "AV 1".
+fn draw_volume_osd(p: &mut Pen, volume: u8) {
+    const TOTAL: u8 = 16;
+    let (x, y) = (150.0, 510.0);
+    p.rra((x - 22.0, y - 10.0, 596.0, 66.0), 6.0, (0, 0, 0), 150);
+    osd_text(p, x, y, 44.0, OSD_GREEN, "VOLUME");
+    let bx = x + 130.0;
+    for i in 0..TOTAL {
+        let c = if i < volume { OSD_GREEN } else { (20, 34, 22) };
+        p.rr((bx + i as f32 * 23.0, y + 9.0, 14.0, 28.0), 0.0, c);
+    }
+    if volume >= TOTAL {
+        osd_text(p, bx + 382.0, y, 44.0, OSD_GREEN, "MAX");
+    }
 }
 
 impl Cabinet {
@@ -576,6 +239,9 @@ impl Cabinet {
     /// ~2s) ou o colapso (imagem -> linha -> ponto -> afterglow, ~0.4s).
     /// Chamar de novo no meio de uma animação reinicia a fase oposta.
     pub fn toggle_tv_power(&mut self) {
+        if !self.tv_on() {
+            self.tube.schedule_ticks();
+        }
         self.tv_power = Some(match self.tv_power {
             Some(TvPower::Off) | Some(TvPower::Collapsing { .. }) => TvPower::Warming { frames: 0 },
             None | Some(TvPower::Warming { .. }) => TvPower::Collapsing { frames: 0 },
@@ -716,8 +382,6 @@ impl Cabinet {
             Some(TvPower::Collapsing { frames }) => {
                 if frames + 1 >= TV_COLLAPSE_FRAMES {
                     self.tv_power = Some(TvPower::Off);
-                    // O hiss morre com a TV (o stream fecha junto).
-                    self.hiss = None;
                 } else {
                     self.tv_power = Some(TvPower::Collapsing { frames: frames + 1 });
                 }
@@ -774,14 +438,28 @@ impl Cabinet {
     /// imagem desenhada) para esmagá-la no desligar.
     fn snapshot_screen(&mut self) {
         let screen = self.screen;
-        let Ok(surf) = self.canvas.read_pixels(Some(screen)) else {
+        // `read_pixels` fala em pixels físicos da janela inteira: a escala da
+        // tela e o recuo do gabinete entram na conta.
+        let k = self.canvas.scale().0.max(1.0);
+        let px = |v: i32| (v as f32 * k).round() as i32;
+        let shot = Rect::new(
+            px(self.canvas_rect.x() + screen.x()),
+            px(self.canvas_rect.y() + screen.y()),
+            px(screen.width() as i32) as u32,
+            px(screen.height() as i32) as u32,
+        );
+        let Ok(surf) = self.canvas.read_pixels(Some(shot)) else {
             return;
         };
         let Ok(surf) = surf.convert_format(SdlFormat::RGBA32) else {
             return;
         };
         let (w, h, pitch) = (surf.width(), surf.height(), surf.pitch() as usize);
-        let Ok(mut tex) = self.canvas.create_texture_static(SdlFormat::RGBA32, w, h) else {
+        let Ok(mut tex) = self
+            .canvas
+            .create_texture_static(SdlFormat::RGBA32, w, h)
+            .map(Tex::new)
+        else {
             return;
         };
         if surf
@@ -924,6 +602,7 @@ impl Cabinet {
         let mut tex = self
             .canvas
             .create_texture_static(SdlFormat::RGBA32, w, h)
+            .map(Tex::new)
             .ok()?;
         tex.set_blend_mode(BlendMode::Blend);
         tex.set_scale_mode(SdlScaleMode::Nearest);
@@ -974,127 +653,64 @@ impl Cabinet {
         }
     }
 
-    /// O lado TV de toda cena com tubo, logo antes do `present`: o OSD de
-    /// volume e os controles do queixo, com os rects registrados a cada
-    /// frame para o hit-test.
+    /// O lado TV de toda cena, logo antes do `present`: o que a TV escreve
+    /// no vidro, o queixo com os controles (rects registrados a cada frame
+    /// para o hit-test), os botões da janela e o anel de foco.
     pub(super) fn draw_tv_overlay(&mut self) {
         let prev = self.canvas.viewport();
         self.canvas.set_viewport(Some(self.canvas_rect));
-        let screen = self.screen;
-        self.draw_volume_osd(screen);
-        if !self.tv_on() {
-            self.tv_menu = None; // o menu morre com a TV
-        }
-        if let Some((item, _)) = self.menu_open() {
-            draw_picture_menu(&mut self.canvas, &mut self.font, screen, self.picture, item);
-        }
-        let out_h = self.canvas_rect.height();
-        // A marca prateada do meio do queixo; cede espaço ao selo do RA e
-        // ao OSD quando eles estão na tela.
         if !self.images.contains_key(&BRAND_LOGO_ID) {
-            self.set_image(BRAND_LOGO_ID, BRAND_LOGO_W, BRAND_LOGO_H, BRAND_LOGO_RGBA);
+            self.set_soft_image(BRAND_LOGO_ID, BRAND_LOGO_W, BRAND_LOGO_H, BRAND_LOGO_RGBA);
         }
-        let busy = self.ra_status.is_some() || !self.osd_queue.is_empty();
-        let reserve = if busy { BRAND_RESERVE_RA } else { 0 };
-        if let Some(r) = brand_logo_rect(screen, out_h, reserve) {
-            draw_image_absolute(
-                &mut self.canvas,
-                &self.images,
-                BRAND_LOGO_ID,
-                r.x(),
-                r.y(),
-                r.width(),
-                r.height(),
-            );
+        let on = self.tv_on();
+        if !on {
+            // O que a TV escreve morre com ela.
+            self.tv_menu = None;
+            self.volume_osd_until = None;
         }
-        let look = ChinLook { on: self.tv_on() };
-        let chin = draw_tv_chin_controls(&mut self.canvas, &mut self.font, screen, out_h, look);
-        self.tv_power_buttons = Some(chin);
+        if self.volume_osd_until.is_some_and(|t| Instant::now() >= t) {
+            self.volume_osd_until = None;
+        }
+        let menu = self.menu_open();
+        let (picture, volume) = (self.picture, self.volume);
+        let show_volume = self.volume_osd_until.is_some();
+        let lines = self.chin_lines();
+        let screen = self.screen;
+        let k = screen.width() as f32 / GLASS_W;
+        let band_h = screen.top() as f32 / k;
+        let h = (self.canvas_rect.height() as i32 - screen.bottom()) as f32 / k;
+        let perf = (self.perf_overlay && self.src.is_some())
+            .then(|| perf_line(self.perf_fps, self.perf_cpu, self.perf_ram_mb));
+
+        let mut glass = self.glass_pen();
+        if show_volume && menu.is_none() {
+            draw_volume_osd(&mut glass, volume);
+        }
+        if let Some((item, _)) = menu {
+            draw_picture_menu(&mut glass, picture, item);
+        }
+        if let Some(line) = perf {
+            draw_perf_overlay(&mut glass, band_h, &line);
+        }
+        let glass_h = screen.height() as f32 / k;
+        let side = screen.left() as f32 / k;
+        let controls = draw_chin(&mut glass.sub(0.0, glass_h, 1.0), side, h, on, &lines);
+        self.tv_power_buttons = Some(controls);
+        self.window_buttons = draw_window_buttons(&mut self.canvas, self.fullscreen);
         self.draw_pad_focus();
         self.canvas.set_viewport(Some(prev));
     }
 
-    pub(super) fn draw_volume_osd(&mut self, screen: Rect) {
-        let Some(until) = self.volume_osd_until else {
-            return;
-        };
-        if Instant::now() >= until {
-            self.volume_osd_until = None;
-            return;
-        }
-        // OSD morre com a TV (plan revision): barrinhas sobre o vidro
-        // morto é impossível — e o deadline apaga junto, na re-entrada o
-        // OSD recomeça do clique, sem resíduo.
-        if !self.tv_on() {
-            self.volume_osd_until = None;
-            return;
-        }
-        const TOTAL: u8 = 16;
-        let canvas = &mut self.canvas;
-        let font = &mut self.font;
-        let seg_w = 26i32;
-        let n = TOTAL as i32;
-        let bars_w = n * seg_w;
-        let bx = screen.x() + (screen.width() as i32 - bars_w) / 2;
-        let by = screen.bottom() - (screen.height() as i32 / 5);
-        // O verde do CH 3 (OSD_GREEN) — o fósforo do OSD da TV é um só,
-        // canal e volume na mesma cor E na mesma fonte: escala 3 com a
-        // sombra 2px deslocada (plan revision: "aquela fonte retro da tv").
-        let label = "VOLUME";
-        let lw = (GLYPH_W as i32 * 3) * label.chars().count() as i32;
-        draw_text_absolute(
-            canvas,
-            font,
-            bx - lw - 18 + 2,
-            by + 2 + 2,
-            TextStyle::new(3.0, (12, 14, 12)),
-            label,
-            usize::MAX,
-        );
-        draw_text_absolute(
-            canvas,
-            font,
-            bx - lw - 18,
-            by + 2,
-            TextStyle::new(3.0, OSD_GREEN),
-            label,
-            usize::MAX,
-        );
-        if self.volume >= TOTAL {
-            let mx = bx + bars_w + 18;
-            draw_text_absolute(
-                canvas,
-                font,
-                mx + 2,
-                by + 2 + 2,
-                TextStyle::new(3.0, (12, 14, 12)),
-                "MAX",
-                usize::MAX,
-            );
-            draw_text_absolute(
-                canvas,
-                font,
-                mx,
-                by + 2,
-                TextStyle::new(3.0, OSD_GREEN),
-                "MAX",
-                usize::MAX,
-            );
-        }
-        for i in 0..n {
-            let aceso = (i as u8) < self.volume;
-            let x = bx + i * seg_w;
-            let cor = if aceso { OSD_GREEN } else { (20, 34, 22) };
-            canvas.set_draw_color(Color::RGB(cor.0, cor.1, cor.2));
-            let _ = canvas.fill_rect(Rect::new(x, by, 9, 34));
-            let _ = canvas.fill_rect(Rect::new(x + 13, by, 9, 26));
-        }
-        // o filete de brilho sob as barras acesas
-        if self.volume > 0 {
-            let w = seg_w * self.volume as i32 - 6;
-            canvas.set_draw_color(Color::RGBA(OSD_GREEN.0, OSD_GREEN.1, OSD_GREEN.2, 150));
-            let _ = canvas.fill_rect(Rect::new(bx, by + 40, w.max(4) as u32, 1));
-        }
+    /// O lápis nas medidas do vidro (846 de largura), chapado por cima dele.
+    pub(super) fn glass_pen(&mut self) -> Pen<'_> {
+        let s = self.screen;
+        Pen::new(
+            &mut self.canvas,
+            &mut self.font,
+            &self.images,
+            (s.x() as f32, s.y() as f32),
+            s.width() as f32 / GLASS_W,
+        )
     }
 }
 

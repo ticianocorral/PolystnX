@@ -70,15 +70,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         (w, h, rgba)
     });
-    // Optional third/fourth arguments: the console tag and the idle brand
-    // logo as raw files (same format) — the real `assets/console-tag.png`
-    // and `assets/console.png` in the app.
-    if let Some(tag_arg) = std::env::args().nth(3) {
-        if let Some((tw, th, trgba)) = load_raw(&tag_arg) {
-            cab.set_slot_tag(Some((tw, th, trgba.as_slice())));
-        }
-    }
-    if let Some(logo_arg) = std::env::args().nth(4) {
+    // Optional third argument: the brand logo as a raw file (same format).
+    if let Some(logo_arg) = std::env::args().nth(3) {
         if let Some((lw, lh, lrgba)) = load_raw(&logo_arg) {
             cab.set_console_logo(Some((lw, lh, lrgba.as_slice())));
         }

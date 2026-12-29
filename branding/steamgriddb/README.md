@@ -1,4 +1,4 @@
-# Arte para SteamGridDB — PolystnX e SixteeN
+# Arte para SteamGridDB — PolyStnX e SixteeN
 
 Arte original da família **Retro Xperience**, pronta para subir no
 [SteamGridDB](https://www.steamgriddb.com/) e usar no Steam Deck (biblioteca

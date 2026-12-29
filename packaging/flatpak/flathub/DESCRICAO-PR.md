@@ -1,4 +1,4 @@
-# Rascunho do PR (corpo, em inglês) — PolystnX
+# Rascunho do PR (corpo, em inglês) — PolyStnX
 
 > **Não abrir ainda**: o app está em release beta (`1.2.2-beta`) e o
 > Flathub só aceita versão estável. Aguarde a primeira tag estável e
@@ -11,7 +11,7 @@ Base: `new-pr` (nunca `master`)
 
 **App description**
 
-PolystnX is a free, personal, non-commercial PlayStation 1 emulator that
+PolyStnX is a free, personal, non-commercial PlayStation 1 emulator that
 puts the whole console on screen: the CRT TV, the case with two real
 memory card ports, a game shelf with covers — and the real BIOS boot
 animation when you flip Power. Games run through the SwanStation libretro

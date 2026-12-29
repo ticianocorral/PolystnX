@@ -51,24 +51,19 @@ fn now() -> i64 {
 #[derive(Debug, Clone)]
 pub struct RomRow {
     pub sha1: String,
-    pub crc32: String,
     pub path: String,
     pub size: u64,
     pub internal_name: Option<String>,
     /// Canonical title from the No-Intro DAT, if one was loaded and matched
-    /// by CRC32 (plan §4.1).
+    /// by serial (plan §4.1).
     pub nointro_name: Option<String>,
     /// The player's own title override (plan revision: hacks/translations
     /// whose ROM header carries the dumper's stamp — "SNESFOREVER.COM.BR" —
     /// instead of a game name). Lives in the sidecar keyed by SHA1, so it
     /// survives file renames and wins over every automatic source.
     pub custom_title: Option<String>,
-    /// Extra facts for the shelf panel — label/value pairs (e.g. "ano"/
-    /// "1994"). A loaded No-Intro DAT's own fields win when present; the
-    /// year/publisher bundled from TOSEC (plan revision) fill in the gaps,
-    /// so this can be non-empty even with no DAT loaded at all. Empty only
-    /// when neither source has anything for this ROM's CRC32.
-    pub nointro_extra: Vec<(String, String)>,
+    /// Ano, editora, nota e tempos: do `.poly` ou da tabela embutida.
+    pub infos: Option<crate::InfosData>,
     pub added_at: i64,
     pub last_played_at: Option<i64>,
     pub play_count: u32,
@@ -180,7 +175,7 @@ impl Catalog {
                 // A chave estável do jogo é o **serial** (`RomRow.sha1` — o
                 // nome do campo é do tempo de cartucho; para disco, o serial
                 // é o identificador que nunca muda, e é o que sustenta
-                // playtime, favoritos, notas e o cache de RA).
+                // playtime, favoritos e notas).
                 let key = r.id.serial.clone();
                 let p = persisted.get(&key).cloned().unwrap_or(Persisted {
                     added_at: r
@@ -196,27 +191,19 @@ impl Catalog {
                 // Título: primeiro o DAT (No-Intro/Redump, pelo serial — o
                 // nome canônico "Tekken 3 (USA)"); sem DAT, a tabela PSX
                 // embutida, também pelo serial; sem ambos, o nome do arquivo.
-                let infos_hit = crate::infos::lookup(&r.id.serial);
+                let infos_hit = crate::infos::for_game(&r.id.serial, &r.path);
                 let dat_hit = dat.and_then(|d| d.lookup_serial(&r.id.serial));
                 let nointro_name = dat_hit
-                    .map(|p| p.name.clone())
+                    .map(str::to_string)
                     .or_else(|| infos_hit.as_ref().map(|p| p.name.clone()));
-                let mut nointro_extra = Vec::new();
-                if let Some(region) = dat_hit
-                    .and_then(|p| p.category.clone())
-                    .or_else(|| infos_hit.as_ref().and_then(|p| p.region.clone()))
-                {
-                    nointro_extra.push(("região".to_string(), region));
-                }
                 RomRow {
                     sha1: key,
-                    crc32: String::new(),
                     path: r.path.to_string_lossy().into_owned(),
                     size: r.file_size,
                     internal_name: Some(r.id.serial),
                     nointro_name,
                     custom_title: p.title,
-                    nointro_extra,
+                    infos: infos_hit,
                     added_at: p.added_at,
                     last_played_at: p.last_played_at,
                     play_count: p.play_count,
@@ -333,13 +320,12 @@ mod tests {
     fn row(sha1: &str, name: &str, added_at: i64) -> RomRow {
         RomRow {
             sha1: sha1.to_string(),
-            crc32: "AAAAAAAA".to_string(),
             path: format!("/roms/{name}.sfc"),
             size: 0x8000,
             internal_name: Some(name.to_uppercase()),
             nointro_name: None,
             custom_title: None,
-            nointro_extra: Vec::new(),
+            infos: None,
             added_at,
             last_played_at: None,
             play_count: 0,

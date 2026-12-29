@@ -36,7 +36,7 @@ fn main() -> Result<()> {
 
     let mut plat = Platform::new().map_err(|e| anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow!(e.to_string()))?;
 
     // Headless self-check: the "Histórico" screen, dev/testing only.
@@ -50,9 +50,8 @@ fn main() -> Result<()> {
         order,
         max_frames,
         shot,
-        fade_in: None,
         preset_filter,
-        ra: None,
+        ..Default::default()
     };
     match shelf::run(&mut plat, &mut cab, &catalog, &opts)? {
         Pick::Play { rom, .. } => {
@@ -74,6 +73,10 @@ fn main() -> Result<()> {
                 "historico's live loop isn't wired up in `selector` — use `xperience`, or \
                  --debug-history-shot --shot for a headless preview"
             );
+            std::process::exit(1);
+        }
+        Pick::Album => {
+            eprintln!("o álbum só abre no app (`polystnx`)");
             std::process::exit(1);
         }
         Pick::Refresh => {

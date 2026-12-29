@@ -142,23 +142,21 @@ pub fn default_core_path() -> Option<std::path::PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// O commit embutido no `library_version` do core — o PCSX Rearmed se
-/// apresenta como `r26 c881679` (upstream + commit). `None` se o core não
-/// reportar um sha.
-pub fn commit_from_version(version: &str) -> Option<String> {
-    let last = version.split_whitespace().next_back()?;
-    let looks_like_sha =
-        (7..=40).contains(&last.len()) && last.chars().all(|c| c.is_ascii_hexdigit());
-    looks_like_sha.then(|| last.to_ascii_lowercase())
-}
-
-/// The commit the core at `core_path` was built from — `None` if it doesn't
-/// load or doesn't report one. Like `nameplate_text`, this `Core::load`s
-/// (no `retro_init`), so it's read-only and cheap; safe to call from a
-/// background thread (`update_check` does).
-pub fn core_commit(core_path: &std::path::Path) -> Option<String> {
-    let core = polystnx_emulation::Core::load(core_path).ok()?;
-    commit_from_version(core.system_version())
+/// O core em `core_path` não é o build homologado desta release? Comparado
+/// pelo SHA-256 com `CORE_ASSETS`: o download instala exatamente esse build,
+/// então clicar na seta sempre a apaga. (Comparar com o último commit do
+/// `libretro/pcsx_rearmed` deixava a seta acesa para sempre: o download é de
+/// um tag fixo e nunca alcança o upstream.) `false` sem core instalado ou
+/// onde não há build homologada.
+pub fn differs_from_homologated(core_path: &Path) -> bool {
+    let Some(expected) = core_expected_sha256() else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(core_path) else {
+        return false;
+    };
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(&bytes)) != expected
 }
 
 /// Download `url` and unzip the core into `dest_dir/core_file_name()`,
@@ -329,18 +327,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (tx, _rx) = std::sync::mpsc::channel();
         try_download(&url, &dir, &tx).unwrap();
+        // O que o update instala não pode pedir update de novo.
         assert!(dir.join(core_file_name()).is_file());
+        assert!(!differs_from_homologated(&dir.join(core_file_name())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn commit_from_version_extracts_the_build_commit() {
+    fn stale_only_when_installed_core_is_not_the_homologated_build() {
+        let dir = std::env::temp_dir().join(format!("polystnx-core-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = dir.join(core_file_name());
+        // Sem core instalado: nada a avisar (o setup cuida disso).
+        assert!(!differs_from_homologated(&core));
+        std::fs::write(&core, b"outro core").unwrap();
         assert_eq!(
-            commit_from_version("r26 c881679").as_deref(),
-            Some("c881679")
+            differs_from_homologated(&core),
+            core_expected_sha256().is_some()
         );
-        assert_eq!(commit_from_version("r26"), None);
-        assert_eq!(commit_from_version(""), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

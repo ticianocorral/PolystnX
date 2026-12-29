@@ -3,7 +3,7 @@
 
 Casa os títulos do HowLongToBeat (HLTB) com os seriais do PSX — o app faz
 o lookup pelo serial que já sai do scan do disco, sem rede e sem busca
-nenhuma em runtime (mesmo molde de `psx.rs`/`tosec.rs`).
+nenhuma em runtime.
 
 Fontes (arquivos locais, baixados à mão uma vez):
 

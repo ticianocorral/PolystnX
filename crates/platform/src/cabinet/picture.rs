@@ -2,6 +2,8 @@
 //! aplicados ao quadro do jogo. Só roda com algum ajuste fora do neutro
 //! (50): no padrão o quadro segue direto para a textura, sem custo.
 
+use crate::tr;
+
 /// Os ajustes de imagem do menu OSD — cada um de 0 a 100, 50 = neutro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Picture {
@@ -41,10 +43,10 @@ impl Picture {
 
     pub(super) fn label(item: usize) -> &'static str {
         match item {
-            0 => "BRILHO",
-            1 => "CONTRASTE",
-            2 => "COR",
-            _ => "NITIDEZ",
+            0 => tr!("BRIGHTNESS", "BRILHO"),
+            1 => tr!("CONTRAST", "CONTRASTE"),
+            2 => tr!("COLOR", "COR"),
+            _ => tr!("SHARPNESS", "NITIDEZ"),
         }
     }
 

@@ -13,95 +13,121 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
 use anyhow::Result;
+use polystnx_platform::tr::Lang;
+use polystnx_platform::Rect;
 use polystnx_platform::{
-    Cabinet, GamepadBtn, MenuMode, MenuNav, PadButton, Platform, Screen, SettingsButton,
-    SettingsPanelInfo,
+    kit, tr, Cabinet, MenuMode, MenuNav, Platform, Screen, SettingsButton, SettingsPanelInfo, Ui,
+    WindowButton,
 };
 
-use crate::config::Config;
+use crate::config::{Config, ShelfTheme};
+use crate::controls_screen::{self, ControlsScreen};
 use crate::core_update::{self, CoreUpdateMsg};
 use crate::rom_rename::{self, RenameOutcome};
 
-const BG: (u8, u8, u8) = (18, 18, 20);
-const TEXT: (u8, u8, u8) = (232, 232, 232);
-const DIM: (u8, u8, u8) = (150, 150, 158);
-const HINT: (u8, u8, u8) = (120, 116, 108);
+const BG: kit::Rgb = kit::hex(0x15120f);
 
-const MARGIN: i32 = 40;
-const ROW_H: i32 = 30;
-/// Where the row list starts, vertically — right under the title (drawn at
-/// scale 2, so `2 * GLYPH_H` tall) plus a little breathing room. Shared by
-/// the draw functions and the click hit-test so they can't drift apart.
-const LIST_TOP: i32 = MARGIN + 50;
+/// A lista nas medidas do vidro (846 de largura): a caixa das linhas, o
+/// passo de uma para a outra e quantas cabem — a mesma conta para desenhar
+/// e para o clique.
+pub(crate) const LIST: (f32, f32, f32) = (65.0, 105.0, 716.0);
+pub(crate) const ROW_H: f32 = 52.0;
+pub(crate) const ROW_STEP: f32 = 56.0;
+pub(crate) const VISIBLE: usize = 8;
+/// O trilho dos ajustes graduais: começo e largura.
+const SLIDER: (f32, f32) = (503.0, 190.0);
 
 /// The settings sections, in panel order — the tube shows one section's
 /// rows at a time; the panel's `Section(i)` buttons switch between them
 /// (plan revision: "se for interessante faça secoes na configuração").
-const SECTION_NAMES: [&str; 7] = [
-    "controles",
-    "jogo",
-    "imagem e som",
-    "estante",
-    "conquistas",
-    "sistema",
-    "bios",
-];
+fn section_names() -> [&'static str; 6] {
+    [
+        tr!("controls", "controles"),
+        tr!("game", "jogo"),
+        tr!("picture & sound", "imagem e som"),
+        tr!("shelf", "estante"),
+        tr!("system", "sistema"),
+        "BIOS",
+    ]
+}
+const SECTIONS: usize = 6;
 const SEC_CONTROLES: usize = 0;
 const SEC_JOGO: usize = 1;
 const SEC_IMAGEM: usize = 2;
 const SEC_ESTANTE: usize = 3;
-const SEC_CONQUISTAS: usize = 4;
-const SEC_SISTEMA: usize = 5;
-const SEC_BIOS: usize = 6;
+const SEC_SISTEMA: usize = 4;
+const SEC_BIOS: usize = 5;
 
 /// LB/RB: a seção vizinha, com volta nas pontas — todas as seções ficam a
 /// um aperto de ombro, sem precisar do mouse no painel.
 fn step_section(sec: usize, forward: bool) -> usize {
-    let n = SECTION_NAMES.len();
-    if forward {
-        (sec + 1) % n
-    } else {
-        (sec + n - 1) % n
-    }
+    (sec + if forward { 1 } else { SECTIONS - 1 }) % SECTIONS
 }
 
 /// How many rows a section shows — shared by the nav clamps and the click
-/// hit-test so they can't drift apart. `controles` is the key-bind list, so
-/// its count comes from `cfg.keymap.describe()`.
-/// Which "conquistas" row the text-entry editor is attached to.
-const RA_ROW_USER: usize = 0;
-const RA_ROW_TOKEN: usize = 1;
-const RA_ROW_SENHA: usize = 2;
-
-fn row_count(sec: usize, cfg: &Config) -> usize {
+/// hit-test so they can't drift apart. `controles` tem a própria tela.
+fn row_count(sec: usize) -> usize {
     match sec {
         // Cheater Fish / vídeo composto
         SEC_JOGO => 2,
-        // tela cheia / som do jogo / volume da TV / brilho / contraste / cor / nitidez
-        SEC_IMAGEM => 7,
-        // renomear ROMs
-        SEC_ESTANTE => 1,
-        // núcleo / checar updates
-        SEC_SISTEMA => 2,
-        // usuário / token / senha / testar login / hardcore
-        SEC_CONQUISTAS => 5,
-        SEC_CONTROLES => cfg.keymap.describe().len(),
+        // tela cheia / som do jogo / volume da TV / brilho / contraste / cor / nitidez /
+        // por onde sai o som / flyback / burn-in
+        SEC_IMAGEM => 10,
+        // tema / sugestão da noite / renomear ROMs
+        SEC_ESTANTE => 3,
+        // núcleo / checar updates / idioma
+        SEC_SISTEMA => 3,
+        SEC_CONTROLES => controls_screen::ROWS,
         // uma linha por arquivo de BIOS na pasta
         SEC_BIOS => crate::bios::list(&crate::dirs::bios_dir()).len().max(1),
         _ => 0,
     }
 }
 
-/// Which row (if any) a screen-local click y lands in, given how many rows
-/// are actually on screen right now — settings rows span the full width, so
-/// only y matters. Shared by the draw functions and the click handling in
-/// `run`, so they can't drift apart.
-fn row_at(y: i32, count: usize) -> Option<usize> {
-    if y < LIST_TOP {
+/// A linha sob um ponto do vidro (medidas do desenho), com a lista rolada
+/// até `top`.
+pub(crate) fn list_row_at(x: f32, y: f32, top: usize, count: usize) -> Option<usize> {
+    if y < LIST.1 || x < LIST.0 || x > LIST.0 + LIST.2 {
         return None;
     }
-    let i = ((y - LIST_TOP) / ROW_H) as usize;
-    (i < count).then_some(i)
+    let i = ((y - LIST.1) / ROW_STEP) as usize;
+    (i < VISIBLE && top + i < count).then_some(top + i)
+}
+
+/// A primeira linha visível, com a escolhida sempre à vista.
+pub(crate) fn scroll_to(top: usize, sel: usize, count: usize) -> usize {
+    top.clamp((sel + 1).saturating_sub(VISIBLE), sel)
+        .min(count.saturating_sub(VISIBLE))
+}
+
+/// O cabeçalho das telas de lista: a tela em letra miúda e o título.
+pub(crate) fn draw_title(p: &mut kit::Pen, screen: &str, title: &str) {
+    let st = Ui::new(12.0, kit::CAPTION).semi().track(0.16);
+    p.text(LIST.0, 34.0, st, screen);
+    p.text(LIST.0, 52.5, Ui::new(28.0, kit::INK).bold(), title);
+}
+
+/// O fundo da linha escolhida, com a barrinha à esquerda acompanhando a
+/// curva do canto.
+pub(crate) fn draw_lit_row(p: &mut kit::Pen, y: f32) {
+    let (x, _, w) = LIST;
+    p.rra((x, y, w, ROW_H), 8.0, kit::BLUE, 46);
+    for (dx, cut) in [(0.0, 5.2), (1.0, 3.3), (2.0, 2.2)] {
+        p.rr((x + dx, y + cut, 1.0, ROW_H - 2.0 * cut), 0.0, kit::BLUE);
+    }
+}
+
+/// A barra fina à direita da lista, quando ela não cabe inteira.
+pub(crate) fn draw_list_scroll(p: &mut kit::Pen, top: usize, count: usize) {
+    if count <= VISIBLE {
+        return;
+    }
+    let (x, y, w) = LIST;
+    let h = VISIBLE as f32 * ROW_STEP - (ROW_STEP - ROW_H);
+    let part = h * VISIBLE as f32 / count as f32;
+    let at = (h - part) * top as f32 / (count - VISIBLE) as f32;
+    p.rr((x + w + 5.0, y, 4.0, h), 2.0, kit::hex(0x26231f));
+    p.rr((x + w + 5.0, y + at, 4.0, part), 2.0, kit::hex(0x6b655c));
 }
 
 /// Where the "Núcleo" row's background download stands right now — drives
@@ -113,23 +139,16 @@ enum CoreStatus {
     Failed(String),
 }
 
-/// The "testar login" row's state — the same Idle/busy/ok/fail shape the
-/// core row uses, minus progress (one small request).
-enum LoginStatus {
-    Idle,
-    Checking,
-    Ok(String),
-    Failed(String),
-}
-
 /// Run the settings screen until the player backs all the way out. Returns
 /// `true` if the whole app should quit (window closed / Cmd-Q) instead of
 /// returning to the shelf.
 pub fn run(plat: &mut Platform, cab: &mut Cabinet, cfg: &mut Config) -> Result<bool> {
     let mut sec = SEC_CONTROLES;
     let mut sel: usize = 0;
-    let mut controls_top: usize = 0;
-    let mut awaiting_key: Option<usize> = None; // index into keymap.describe()
+    let mut top: usize = 0;
+    // Onde o "voltar" do pé foi desenhado: também se clica.
+    let mut hints: Option<Rect> = None;
+    let mut controls = ControlsScreen::new();
     let mut core_status = CoreStatus::Idle;
     let mut core_worker: Option<Receiver<CoreUpdateMsg>> = None;
     // The last "Renomear ROMs" result, shown as that row's own label until
@@ -137,19 +156,8 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet, cfg: &mut Config) -> Result<b
     // network), so unlike the core download there's no worker/progress to
     // track, just a one-shot summary.
     let mut rename_status: Option<String> = None;
-    // RA account rows (plan: `docs/plano-retroachievements.md`, fase 1):
-    // the free-text editor (same deliberate keyboard exception as the
-    // shelf's filter box) and the login-test worker.
-    let mut ra_editing: Option<usize> = None;
-    let mut ra_draft = String::new();
-    let mut login_status = LoginStatus::Idle;
-    let mut login_worker: Option<Receiver<Result<String, String>>> = None;
-    // O worker em andamento é o login Connect (senha → token)? Se sim, o
-    // `Ok` guarda o token no cfg em vez de só exibir.
-    let mut login_connect = false;
     let frame_time = crate::runner::UI_FRAME;
     let mut next = Instant::now();
-    cab.set_close_button(true);
 
     loop {
         // O volume e a imagem também mudam pelos botões do queixo enquanto
@@ -157,29 +165,6 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet, cfg: &mut Config) -> Result<b
         cfg.tv_volume = cab.volume();
         let pic = cab.picture();
         cfg.tv_picture = [pic.brilho, pic.contraste, pic.cor, pic.nitidez];
-        if let Some(rx) = &login_worker {
-            match rx.try_recv() {
-                Ok(Ok(token)) => {
-                    if login_connect {
-                        cfg.ra_connect = Some(token);
-                        let _ = cfg.save();
-                        login_status =
-                            LoginStatus::Ok("conta conectada — conquistas liberadas".to_string());
-                        login_connect = false;
-                    } else {
-                        login_status = LoginStatus::Ok(token);
-                    }
-                    login_worker = None;
-                }
-                Ok(Err(e)) => {
-                    login_status = LoginStatus::Failed(e);
-                    login_worker = None;
-                    login_connect = false;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => login_worker = None,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
-        }
         if let Some(rx) = &core_worker {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
@@ -200,91 +185,8 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet, cfg: &mut Config) -> Result<b
             }
         }
 
-        // While editing an RA field, ONLY the text-entry side is polled —
-        // a `poll_menu` first would drain (and discard) the TextInput
-        // events before `poll_text_entry` ever sees them.
-        if let Some(row) = ra_editing {
-            let te = plat.poll_text_entry();
-            if te.quit {
-                return Ok(true);
-            }
-            if te.backspace {
-                ra_draft.pop();
-            }
-            for c in te.typed.chars() {
-                if ra_draft.chars().count() < 40 {
-                    ra_draft.push(c);
-                }
-            }
-            // ⌘V/⌘C (Ctrl no resto): o colado entra pelo mesmo limite de
-            // 40 caracteres, e o copiado leva o campo inteiro — rascunhos
-            // não têm seleção.
-            if let Some(paste) = &te.paste {
-                for c in paste.chars() {
-                    if ra_draft.chars().count() < 40 {
-                        ra_draft.push(c);
-                    }
-                }
-            }
-            if te.copy {
-                plat.set_clipboard_text(&ra_draft);
-            }
-            if te.commit {
-                if row == RA_ROW_USER {
-                    cfg.ra_user = ra_draft.trim().to_string();
-                } else if row == RA_ROW_SENHA {
-                    // A senha nunca é gravada: vira token Connect por
-                    // login2 — ele que autentica a lógica das conquistas e
-                    // a submissão (plan revision: a web key ficou readonly).
-                    let (user, senha) = (cfg.ra_user.clone(), ra_draft.trim().to_string());
-                    if user.is_empty() || senha.is_empty() {
-                        login_status = LoginStatus::Failed("preencha usuário e senha".to_string());
-                    } else {
-                        login_status = LoginStatus::Checking;
-                        let (tx, rx) = mpsc::channel();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(crate::ra::connect_login(&user, &senha));
-                        });
-                        login_worker = Some(rx);
-                        login_connect = true;
-                    }
-                } else {
-                    cfg.ra_token = ra_draft.trim().to_string();
-                }
-                let _ = cfg.save();
-                if !matches!(login_status, LoginStatus::Checking) {
-                    login_status = LoginStatus::Idle;
-                }
-                ra_editing = None;
-                plat.stop_text_input(cab);
-            } else if te.cancel {
-                ra_editing = None;
-                plat.stop_text_input(cab);
-            }
-            // Clicks during editing do nothing (same rule as the shelf's
-            // filter box): finish or cancel the field first.
-            cab.set_settings_panel(SettingsPanelInfo {
-                title: "configurações".to_string(),
-                sections: SECTION_NAMES.iter().map(|s| s.to_string()).collect(),
-                selected: sec,
-            });
-            let render = |d: &mut Screen| match sec {
-                SEC_IMAGEM => draw_imagem(d, cfg, sel),
-                SEC_ESTANTE => draw_estante(d, cfg, sel, rename_status.as_deref()),
-                SEC_SISTEMA => draw_sistema(d, cfg, sel, &core_status),
-                SEC_CONQUISTAS => {
-                    draw_conquistas(d, cfg, sel, &login_status, ra_editing, &ra_draft)
-                }
-                SEC_CONTROLES => draw_controls(d, cfg, sel, controls_top, awaiting_key),
-                SEC_BIOS => draw_bios(d, cfg, sel),
-                _ => draw_jogo(d, cfg, sel),
-            };
-            cab.frame_settings(BG, render);
-            crate::runner::pace_ui(&mut next, frame_time, plat, cab);
-            continue;
-        }
-
-        let poll_mode = if awaiting_key.is_some() {
+        let capturing = sec == SEC_CONTROLES && controls.capturing();
+        let poll_mode = if capturing {
             MenuMode::CaptureKey
         } else {
             MenuMode::Nav
@@ -294,20 +196,8 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet, cfg: &mut Config) -> Result<b
             return Ok(true);
         }
 
-        if let Some(row) = awaiting_key {
-            // Whichever arrives first binds: a keyboard key on the left side
-            // of each row, a gamepad button on the right ("controle:").
-            if let Some(name) = m.captured_key {
-                bind_row(cfg, row, &name);
-                let _ = cfg.save();
-                awaiting_key = None;
-            } else if let Some(btn) = m.captured_pad {
-                bind_pad_row(plat, cfg, row, btn);
-                let _ = cfg.save();
-                awaiting_key = None;
-            } else if m.capture_cancelled {
-                awaiting_key = None;
-            }
+        if capturing {
+            controls.on_capture(plat, cfg, &m);
         } else {
             // Mouse click — the panel's section buttons (and "Voltar") come
             // first, then the rows inside the tube. Every action here also
@@ -316,107 +206,97 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet, cfg: &mut Config) -> Result<b
             if let Some((cx, cy)) = m.click {
                 let (ox, oy) = cab.window_to_output(cx, cy);
                 cab.try_tv_click(ox, oy);
-                if cab.hit_close_button(ox, oy) {
+                if cab.click_window_button(ox, oy) == Some(WindowButton::Close) {
                     return Ok(true);
-                }
-                if cab.hit_minimize_button(ox, oy) {
-                    cab.minimize();
-                    continue;
                 }
                 match cab.hit_settings_button(ox, oy) {
                     Some(SettingsButton::Back) => return Ok(false),
                     Some(SettingsButton::Section(i)) => {
-                        sec = i.min(SECTION_NAMES.len() - 1);
+                        controls.cancel();
+                        sec = i.min(SECTIONS - 1);
                         sel = 0;
-                        controls_top = 0;
+                        top = 0;
                     }
                     None => {
-                        if let Some((_, ly)) = cab.hit_screen_point(ox, oy) {
-                            if let Some(i) = row_at(ly, row_count(sec, cfg)) {
+                        if let Some((lx, ly)) = cab.hit_screen_point(ox, oy) {
+                            let k = kit::GLASS_W / cab.glass_size().0.max(1) as f32;
+                            let (lx, ly) = (lx as f32 * k, ly as f32 * k);
+                            if hints.is_some_and(|r| {
+                                r.contains_point(((lx / k) as i32, (ly / k) as i32))
+                            }) {
+                                return Ok(false);
+                            }
+                            if sec == SEC_CONTROLES {
+                                if let Some(i) = controls.row_at((lx, ly)) {
+                                    controls.sel = i;
+                                    controls.activate(plat, cfg);
+                                }
+                            } else if let Some(i) = list_row_at(lx, ly, top, row_count(sec)) {
                                 sel = i;
+                                // No trilho, o clique põe o valor direto.
+                                let at = (lx - SLIDER.0) / SLIDER.1;
+                                if sec == SEC_IMAGEM
+                                    && (2..=6).contains(&i)
+                                    && (-0.06..=1.06).contains(&at)
+                                {
+                                    set_tv_row(cfg, cab, i, at);
+                                    continue;
+                                }
                                 activate_row(
                                     cab,
                                     cfg,
-                                    &mut sec,
-                                    &mut sel,
-                                    &mut awaiting_key,
-                                    &mut ra_editing,
+                                    sec,
                                     i,
                                     &mut core_status,
                                     &mut core_worker,
                                     &mut rename_status,
-                                    &mut login_status,
-                                    &mut login_worker,
                                 );
-                                if ra_editing.is_some() {
-                                    ra_draft = String::new();
-                                    plat.start_text_input(cab);
-                                }
                             }
-                        }
-                    }
-                }
-            }
-            // Botão direito no usuário/token: abre o campo já colando — o
-            // caminho curto do token copiado direto no browser. Só os campos
-            // de texto: as outras linhas fazem coisa demais para disparar no
-            // botão "errado".
-            if let Some((cx, cy)) = m.right_click {
-                let (ox, oy) = cab.window_to_output(cx, cy);
-                if let Some((_, ly)) = cab.hit_screen_point(ox, oy) {
-                    if let Some(i) = row_at(ly, row_count(sec, cfg)) {
-                        if sec == SEC_CONQUISTAS
-                            && matches!(i, RA_ROW_USER | RA_ROW_TOKEN | RA_ROW_SENHA)
-                        {
-                            sel = i;
-                            ra_editing = Some(i);
-                            ra_draft = String::new();
-                            if let Some(paste) = plat.paste_from_clipboard() {
-                                for c in paste.chars() {
-                                    if ra_draft.chars().count() < 40 {
-                                        ra_draft.push(c);
-                                    }
-                                }
-                            }
-                            plat.start_text_input(cab);
                         }
                     }
                 }
             }
             for nav in &m.nav {
+                if sec == SEC_CONTROLES {
+                    match nav {
+                        MenuNav::Up => controls.sel = controls.sel.saturating_sub(1),
+                        MenuNav::Down => {
+                            controls.sel = (controls.sel + 1).min(controls_screen::ROWS - 1)
+                        }
+                        MenuNav::Left | MenuNav::Right => {
+                            controls.adjust(matches!(nav, MenuNav::Right))
+                        }
+                        MenuNav::Confirm => controls.activate(plat, cfg),
+                        _ => {}
+                    }
+                    if controls.capturing() {
+                        // O resto deste quadro já é captura.
+                        break;
+                    }
+                }
                 match nav {
                     MenuNav::Up => sel = sel.saturating_sub(1),
                     MenuNav::Down => {
-                        sel = (sel + 1).min(row_count(sec, cfg).saturating_sub(1));
+                        sel = (sel + 1).min(row_count(sec).saturating_sub(1));
                     }
                     MenuNav::Back => return Ok(false),
                     // LB/RB trocam de seção.
                     MenuNav::PageUp | MenuNav::PageDown => {
                         sec = step_section(sec, matches!(nav, MenuNav::PageDown));
+                        controls.cancel();
                         sel = 0;
-                        controls_top = 0;
+                        top = 0;
                     }
                     MenuNav::Confirm => {
-                        let cur = sel;
-                        let was_editing = ra_editing.is_some();
                         activate_row(
                             cab,
                             cfg,
-                            &mut sec,
-                            &mut sel,
-                            &mut awaiting_key,
-                            &mut ra_editing,
-                            cur,
+                            sec,
+                            sel,
                             &mut core_status,
                             &mut core_worker,
                             &mut rename_status,
-                            &mut login_status,
-                            &mut login_worker,
                         );
-                        if !was_editing && ra_editing.is_some() {
-                            ra_draft = String::new();
-                            plat.start_text_input(cab);
-                        }
                     }
                     // The toggle/slider rows keep their old left/right
                     // feel; everything else ignores them.
@@ -425,35 +305,25 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet, cfg: &mut Config) -> Result<b
                     _ => {}
                 }
             }
-            // Keep the controles cursor inside its scroll window.
-            if sec == SEC_CONTROLES {
-                let (_, sh) = cab.shelf_screen_size();
-                let visible = ((sh as i32 - MARGIN * 2 - 60) / ROW_H).max(1) as usize;
-                if sel < controls_top {
-                    controls_top = sel;
-                } else if sel >= controls_top + visible {
-                    controls_top = sel + 1 - visible;
-                }
-            }
+            top = scroll_to(top, sel, row_count(sec));
         }
 
         // The flat side panel — section buttons + Voltar, rebuilt every
         // frame like the shelf's own panel.
         cab.set_settings_panel(SettingsPanelInfo {
-            title: "configurações".to_string(),
-            sections: SECTION_NAMES.iter().map(|s| s.to_string()).collect(),
+            title: tr!("settings", "configurações").to_string(),
+            sections: section_names().map(str::to_string).to_vec(),
             selected: sec,
         });
 
-        let render = |d: &mut Screen| match sec {
-            SEC_IMAGEM => draw_imagem(d, cfg, sel),
-            SEC_ESTANTE => draw_estante(d, cfg, sel, rename_status.as_deref()),
-            SEC_SISTEMA => draw_sistema(d, cfg, sel, &core_status),
-            SEC_CONQUISTAS => draw_conquistas(d, cfg, sel, &login_status, ra_editing, &ra_draft),
-            SEC_CONTROLES => draw_controls(d, cfg, sel, controls_top, awaiting_key),
-            SEC_BIOS => draw_bios(d, cfg, sel),
-            _ => draw_jogo(d, cfg, sel),
+        let view = SectionView {
+            sel: Some(sel),
+            top,
+            controls: (&controls, &*plat),
+            core: &core_status,
+            rename: rename_status.as_deref(),
         };
+        let render = |d: &mut Screen| hints = draw_section(d, cfg, sec, &view);
         cab.frame_settings(BG, render);
 
         crate::runner::pace_ui(&mut next, frame_time, plat, cab);
@@ -462,69 +332,24 @@ pub fn run(plat: &mut Platform, cab: &mut Cabinet, cfg: &mut Config) -> Result<b
 
 /// Act on row `i` of the current section — the click path and the gamepad's
 /// Confirm both land here, so they can't drift apart.
-// One row action touches every screen knob at once; splitting it into
-// parameter structs just to appease the arity lint would obscure the
-// actual wiring.
-#[allow(clippy::too_many_arguments)]
 fn activate_row(
     cab: &mut Cabinet,
     cfg: &mut Config,
-    sec: &mut usize,
-    sel: &mut usize,
-    awaiting_key: &mut Option<usize>,
-    ra_editing: &mut Option<usize>,
+    sec: usize,
     i: usize,
     core_status: &mut CoreStatus,
     core_worker: &mut Option<Receiver<CoreUpdateMsg>>,
     rename_status: &mut Option<String>,
-    login_status: &mut LoginStatus,
-    login_worker: &mut Option<Receiver<Result<String, String>>>,
 ) {
-    match *sec {
-        SEC_JOGO => {
-            if i == 0 {
-                cfg.cheater_fish = !cfg.cheater_fish;
-            } else {
-                cfg.av_composto = !cfg.av_composto;
-                cab.set_composite(cfg.av_composto);
-            }
-            let _ = cfg.save();
-        }
-        SEC_IMAGEM => match i {
-            0 => {
-                cfg.fullscreen = !cfg.fullscreen;
-                cab.toggle_fullscreen();
-                let _ = cfg.save();
-            }
-            1 => {
-                cfg.mute_game = !cfg.mute_game;
-                let _ = cfg.save();
-            }
-            // Volume e imagem da TV: o clique avança um passo e volta ao
-            // começo depois do máximo (o ←/→ do controle anda nos dois
-            // sentidos).
-            _ => step_tv_row(cfg, cab, i, 1, true),
-        },
-        SEC_ESTANTE => *rename_status = Some(run_rom_rename()),
-        SEC_SISTEMA => match i {
-            0 => start_core_download(core_status, core_worker),
-            _ => {
-                cfg.check_updates_on_start = !cfg.check_updates_on_start;
-                let _ = cfg.save();
-            }
-        },
-        SEC_CONQUISTAS => match i {
-            RA_ROW_USER | RA_ROW_TOKEN | RA_ROW_SENHA => *ra_editing = Some(i),
-            3 => start_login_test(cfg, login_status, login_worker),
-            _ => {
-                cfg.ra_hardcore = !cfg.ra_hardcore;
-                let _ = cfg.save();
-            }
-        },
-        SEC_CONTROLES => *awaiting_key = Some(*sel),
+    match sec {
+        SEC_ESTANTE if i == 2 => *rename_status = Some(run_rom_rename()),
+        SEC_SISTEMA if i == 0 => start_core_download(core_status, core_worker),
+        // Volume e imagem da TV: o clique avança um passo e volta ao começo
+        // depois do máximo (o ←/→ do controle anda nos dois sentidos).
+        SEC_IMAGEM if (2..=6).contains(&i) => step_tv_row(cfg, cab, i, 1, true),
         SEC_BIOS => {
             let files = crate::bios::list(&crate::dirs::bios_dir());
-            if let Some(info) = files.get(*sel) {
+            if let Some(info) = files.get(i) {
                 let same = cfg.bios_default.as_deref() == Some(info.file.as_str());
                 cfg.bios_default = if same { None } else { Some(info.file.clone()) };
                 let _ = cfg.save();
@@ -534,67 +359,43 @@ fn activate_row(
                 );
             }
         }
-        _ => {}
+        _ => adjust_row(cfg, sec, i, cab, true),
     }
 }
 
-/// Kick off the login test on a worker thread (plan fase 1) — one small
-/// request, but network is network: the row shows "testando..." until the
-/// `mpsc` reply lands.
-fn start_login_test(
-    cfg: &Config,
-    status: &mut LoginStatus,
-    worker: &mut Option<Receiver<Result<String, String>>>,
-) {
-    if matches!(status, LoginStatus::Checking) {
-        return;
-    }
-    if cfg.ra_user.is_empty() || cfg.ra_token.is_empty() {
-        *status = LoginStatus::Failed("preencha usuário e token antes".to_string());
-        return;
-    }
-    let (tx, rx) = mpsc::channel();
-    let (user, token) = (cfg.ra_user.clone(), cfg.ra_token.clone());
-    std::thread::spawn(move || {
-        let _ = tx.send(crate::ra::test_login(&user, &token));
-    });
-    *worker = Some(rx);
-    *status = LoginStatus::Checking;
-}
-
-/// The left/right adjustments — run-ahead steps, fullscreen/check-updates
-/// toggle. Rows without a horizontal feel ignore them.
+/// Esquerda/direita na linha `sel`; as que não têm o que ajustar ignoram.
 fn adjust_row(cfg: &mut Config, sec: usize, sel: usize, cab: &mut Cabinet, right: bool) {
+    let flip = |v: &mut bool| *v = !*v;
     match (sec, sel) {
-        (SEC_JOGO, _) => {
-            if sel == 0 {
-                cfg.cheater_fish = !cfg.cheater_fish;
-            } else {
-                cfg.av_composto = !cfg.av_composto;
-                cab.set_composite(cfg.av_composto);
-            }
-            let _ = cfg.save();
-        }
+        (SEC_JOGO, 0) => flip(&mut cfg.cheater_fish),
+        (SEC_JOGO, 1) => flip(&mut cfg.av_composto),
         (SEC_IMAGEM, 0) => {
-            cfg.fullscreen = !cfg.fullscreen;
+            flip(&mut cfg.fullscreen);
             cab.toggle_fullscreen();
-            let _ = cfg.save();
         }
-        (SEC_IMAGEM, 1) => {
-            cfg.mute_game = !cfg.mute_game;
-            let _ = cfg.save();
+        (SEC_IMAGEM, 1) => flip(&mut cfg.mute_game),
+        (SEC_IMAGEM, 2..=6) => {
+            return step_tv_row(cfg, cab, sel, if right { 1 } else { -1 }, false)
         }
-        (SEC_IMAGEM, 2..=6) => step_tv_row(cfg, cab, sel, if right { 1 } else { -1 }, false),
-        (SEC_SISTEMA, 1) => {
-            cfg.check_updates_on_start = !cfg.check_updates_on_start;
-            let _ = cfg.save();
+        (SEC_IMAGEM, 7) => flip(&mut cfg.tv_speaker),
+        (SEC_IMAGEM, 8) => flip(&mut cfg.flyback_whine),
+        (SEC_IMAGEM, 9) => flip(&mut cfg.burn_in),
+        (SEC_ESTANTE, 0) => {
+            // Cinco temas em círculo: quatro para a frente é um para trás.
+            for _ in 0..if right { 1 } else { 4 } {
+                cfg.shelf_theme = cfg.shelf_theme.cycle();
+            }
         }
-        (SEC_CONQUISTAS, 4) => {
-            cfg.ra_hardcore = !cfg.ra_hardcore;
-            let _ = cfg.save();
+        (SEC_ESTANTE, 1) => flip(&mut cfg.night_pick),
+        (SEC_SISTEMA, 1) => flip(&mut cfg.check_updates_on_start),
+        (SEC_SISTEMA, 2) => {
+            cfg.lang = cfg.lang.other();
+            polystnx_platform::tr::set_lang(cfg.lang);
         }
-        _ => {}
+        _ => return,
     }
+    crate::apply_tv_settings(cfg, cab);
+    let _ = cfg.save();
 }
 
 /// As linhas de volume e de imagem da TV (linhas 2..=6 de "imagem e som"):
@@ -606,21 +407,25 @@ fn step_tv_row(cfg: &mut Config, cab: &mut Cabinet, row: usize, dir: i32, wrap: 
         let v = cfg.tv_volume as i32 + dir;
         let v = if wrap && v > 16 { 0 } else { v.clamp(0, 16) };
         cfg.tv_volume = v as u8;
-        cab.set_volume(cfg.tv_volume);
     } else {
         let k = row - 3;
         let v = cfg.tv_picture[k] as i32 + dir * 5;
         let v = if wrap && v > 100 { 0 } else { v.clamp(0, 100) };
         cfg.tv_picture[k] = v as u8;
-        let p = cfg.tv_picture;
-        cab.set_picture(polystnx_platform::Picture {
-            brilho: p[0],
-            contraste: p[1],
-            cor: p[2],
-            nitidez: p[3],
-        });
     }
+    crate::apply_tv_settings(cfg, cab);
     let _ = cfg.save();
+}
+
+/// O clique no trilho de um desses ajustes: `at` vai de 0 a 1.
+fn set_tv_row(cfg: &mut Config, cab: &mut Cabinet, row: usize, at: f32) {
+    let at = at.clamp(0.0, 1.0);
+    if row == 2 {
+        cfg.tv_volume = (at * 16.0).round() as u8;
+    } else {
+        cfg.tv_picture[row - 3] = ((at * 20.0).round() * 5.0) as u8;
+    }
+    step_tv_row(cfg, cab, row, 0, false);
 }
 
 /// Kick off a background download of the PCSX Rearmed core (plan: "opção pra
@@ -633,7 +438,13 @@ fn start_core_download(status: &mut CoreStatus, worker: &mut Option<Receiver<Cor
         return;
     }
     let Some(url) = core_update::core_download_url() else {
-        *status = CoreStatus::Failed("sem build automática pra esta plataforma".to_string());
+        *status = CoreStatus::Failed(
+            tr!(
+                "no automatic build for this platform",
+                "sem build automática pra esta plataforma"
+            )
+            .to_string(),
+        );
         return;
     };
     let (tx, rx) = mpsc::channel();
@@ -653,9 +464,12 @@ fn core_installed_label() -> Option<String> {
     let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
     let days = modified.elapsed().unwrap_or_default().as_secs() / 86_400;
     Some(match days {
-        0 => "instalado hoje".to_string(),
-        1 => "instalado há 1 dia".to_string(),
-        n => format!("instalado há {n} dias"),
+        0 => tr!("installed today", "instalado hoje").to_string(),
+        1 => tr!("installed 1 day ago", "instalado há 1 dia").to_string(),
+        n => tr!(
+            format!("installed {n} days ago"),
+            format!("instalado há {n} dias")
+        ),
     })
 }
 
@@ -677,341 +491,359 @@ fn run_rom_rename() -> String {
                 log::info!("rom rename: {} -> {}", r.old, r.new);
             }
             match list.len() {
-                1 => "Renomear ROMs: 1 rom renomeada".to_string(),
-                n => format!("Renomear ROMs: {n} roms renomeadas"),
+                1 => tr!("1 renamed", "1 renomeada").to_string(),
+                n => tr!(format!("{n} renamed"), format!("{n} renomeadas")),
             }
         }
-        RenameOutcome::NothingToDo => "Renomear ROMs: nenhuma precisava de nome novo".to_string(),
+        RenameOutcome::NothingToDo => tr!("none needed it", "nenhuma precisava").to_string(),
     }
 }
 
-fn core_row_label(status: &CoreStatus) -> String {
+/// O que a linha do núcleo mostra à direita.
+fn core_row_value(status: &CoreStatus) -> String {
     match status {
         CoreStatus::Downloading { downloaded, total } => {
-            let mb = *downloaded as f64 / 1_048_576.0;
+            let mb = |b: u64| b as f64 / 1_048_576.0;
+            let what = tr!("downloading", "baixando");
             match total {
-                Some(t) => format!(
-                    "Núcleo: baixando... {mb:.1}/{:.1} MB",
-                    *t as f64 / 1_048_576.0
+                Some(t) => format!("{what}... {:.1}/{:.1} MB", mb(*downloaded), mb(*t)),
+                None => format!("{what}... {:.1} MB", mb(*downloaded)),
+            }
+        }
+        CoreStatus::Done => tr!("up to date", "atualizado").to_string(),
+        CoreStatus::Failed(e) => tr!(format!("failed: {e}"), format!("falhou: {e}")),
+        CoreStatus::Idle => core_installed_label()
+            .unwrap_or_else(|| tr!("not installed", "não instalado").to_string()),
+    }
+}
+
+/// O que fica à direita do nome da linha.
+enum Ctl {
+    Toggle(bool),
+    /// Posição (0 a 1) e o valor por extenso.
+    Slider(f32, String),
+    /// Um valor ou o resultado da última vez, só texto.
+    Value(String),
+    /// Uma escolha entre várias: "‹ x ›".
+    Pick(&'static str),
+}
+
+/// O nome do móvel da estante na linha "Tema".
+fn theme_name(theme: ShelfTheme) -> &'static str {
+    match theme {
+        ShelfTheme::Wood => tr!("wooden bookcase", "móvel de madeira"),
+        ShelfTheme::Metal => tr!("metal rental-store rack", "expositor de metal da locadora"),
+        ShelfTheme::HiFi => tr!("black stereo rack", "rack de som preto"),
+        ShelfTheme::Memphis => tr!("90s bedroom", "quarto anos 90"),
+        ShelfTheme::Arcade => tr!("arcade", "fliperama"),
+        ShelfTheme::Ps1 => tr!("PS1 console", "console PS1"),
+    }
+}
+
+/// O que o desenho de uma seção precisa além da configuração.
+struct SectionView<'a> {
+    /// A linha acesa (`None` nas fotos).
+    sel: Option<usize>,
+    top: usize,
+    controls: (&'a ControlsScreen, &'a Platform),
+    core: &'a CoreStatus,
+    rename: Option<&'a str>,
+}
+
+/// As linhas de uma seção, na mesma ordem de `activate_row`.
+fn section_rows(sec: usize, cfg: &Config, view: &SectionView) -> Vec<(String, Ctl)> {
+    let row = |label: &str, ctl| (label.to_string(), ctl);
+    match sec {
+        SEC_JOGO => vec![
+            row(
+                tr!(
+                    "Cheater Fish (cheats before the game)",
+                    "Cheater Fish (cheats antes do jogo)"
                 ),
-                None => format!("Núcleo: baixando... {mb:.1} MB"),
-            }
+                Ctl::Toggle(cfg.cheater_fish),
+            ),
+            row(
+                tr!("Composite video (AV cable)", "Vídeo composto (cabo AV)"),
+                Ctl::Toggle(cfg.av_composto),
+            ),
+        ],
+        SEC_IMAGEM => {
+            let pic = |label: &str, k: usize| {
+                let v = cfg.tv_picture[k];
+                row(label, Ctl::Slider(v as f32 / 100.0, v.to_string()))
+            };
+            let sound = if cfg.tv_speaker {
+                tr!("TV speaker (mono)", "alto-falante da TV (mono)")
+            } else {
+                tr!("3-in-1 stereo", "3 em 1 estéreo")
+            };
+            vec![
+                row(tr!("Fullscreen", "Tela cheia"), Ctl::Toggle(cfg.fullscreen)),
+                row(
+                    tr!(
+                        "Mute the game (drive only)",
+                        "Silenciar o jogo (só o leitor)"
+                    ),
+                    Ctl::Toggle(cfg.mute_game),
+                ),
+                row(
+                    tr!("TV volume", "Volume da TV"),
+                    Ctl::Slider(
+                        cfg.tv_volume as f32 / 16.0,
+                        format!("{} / 16", cfg.tv_volume),
+                    ),
+                ),
+                pic(tr!("Brightness", "Brilho"), 0),
+                pic(tr!("Contrast", "Contraste"), 1),
+                pic(tr!("Color", "Cor"), 2),
+                pic(tr!("Sharpness", "Nitidez"), 3),
+                row(tr!("Game sound", "Som do jogo"), Ctl::Pick(sound)),
+                row(
+                    tr!("Flyback whine (~15 kHz)", "Chiado do flyback (~15 kHz)"),
+                    Ctl::Toggle(cfg.flyback_whine),
+                ),
+                row(
+                    tr!("Tube burn-in", "Burn-in do tubo"),
+                    Ctl::Toggle(cfg.burn_in),
+                ),
+            ]
         }
-        CoreStatus::Done => "Núcleo: atualizado com sucesso".to_string(),
-        CoreStatus::Failed(e) => format!("Núcleo: falha - {e}"),
-        CoreStatus::Idle => match core_installed_label() {
-            Some(installed) => format!("Núcleo: atualizar ({installed})"),
-            None => "Núcleo: baixar".to_string(),
-        },
-    }
-}
-
-fn bind_row(cfg: &mut Config, row: usize, key_name: &str) {
-    let Some((action, _)) = cfg.keymap.describe().into_iter().nth(row) else {
-        return;
-    };
-    // Every row here is a gameplay button now — console/UI commands aren't
-    // rebindable any more (plan revision: mouse/gamepad only).
-    let Ok(b) = action.parse::<PadButton>() else {
-        return;
-    };
-    if let Err(e) = cfg.keymap.bind_pad(key_name, b) {
-        log::warn!("rebind {action} -> {key_name}: {e}");
-    }
-}
-
-/// The gamepad half of a captured row: `btn` (the physical pad button the
-/// player pressed) becomes the driver of that row's PS1 action, and the
-/// live platform map is swapped so it takes effect without leaving settings.
-fn bind_pad_row(plat: &mut Platform, cfg: &mut Config, row: usize, btn: GamepadBtn) {
-    let Some((action, _)) = cfg.padmap.describe().into_iter().nth(row) else {
-        return;
-    };
-    let Ok(b) = action.parse::<PadButton>() else {
-        return;
-    };
-    let name = btn.string();
-    if let Err(e) = cfg.padmap.bind(&name, b) {
-        log::warn!("rebind {action} -> {name}: {e}");
-        return;
-    }
-    plat.set_pad_map(cfg.padmap.clone());
-}
-
-fn draw_jogo(d: &mut Screen, cfg: &Config, sel: usize) {
-    let x = MARGIN;
-    d.text(x, MARGIN, 2, TEXT, "jogo");
-    let onoff = |b: bool| if b { "ligado" } else { "desligado" };
-    let rows = [
-        format!(
-            "Cheater Fish (cheats antes do jogo): {}",
-            onoff(cfg.cheater_fish)
-        ),
-        format!("Video composto (cabo AV): {}", onoff(cfg.av_composto)),
-    ];
-    draw_rows(d, x, &rows, sel);
-    draw_hint(
-        d,
-        "clique numa opção pra mudar -- setas do gamepad ajustam, A confirma",
-    );
-}
-
-/// As linhas de uma seção, uma por `ROW_H` a partir de `LIST_TOP`.
-fn draw_rows(d: &mut Screen, x: i32, rows: &[String], sel: usize) {
-    let mut y = LIST_TOP;
-    for (i, row) in rows.iter().enumerate() {
-        draw_row(d, x, y, row, i == sel);
-        y += ROW_H;
-    }
-}
-
-/// "imagem e som": tela cheia, o som do jogo e a TV (volume e os quatro
-/// ajustes de imagem do menu do queixo).
-fn draw_imagem(d: &mut Screen, cfg: &Config, sel: usize) {
-    let x = MARGIN;
-    d.text(x, MARGIN, 2, TEXT, "imagem e som");
-    let onoff = |on: bool, yes: &'static str, no: &'static str| if on { yes } else { no };
-    let p = cfg.tv_picture;
-    let rows = [
-        format!(
-            "Tela cheia: {}",
-            onoff(cfg.fullscreen, "ligada", "desligada")
-        ),
-        format!(
-            "Silenciar o jogo (só o leitor): {}",
-            onoff(cfg.mute_game, "ligado", "desligado")
-        ),
-        format!("Volume da TV: {} / 16", cfg.tv_volume),
-        format!("Brilho: {}", p[0]),
-        format!("Contraste: {}", p[1]),
-        format!("Cor: {}", p[2]),
-        format!("Nitidez: {}", p[3]),
-    ];
-    draw_rows(d, x, &rows, sel);
-    draw_hint(
-        d,
-        "setas ajustam o volume e a imagem -- 50 é o neutro da imagem",
-    );
-}
-
-/// "estante": o que mexe nos arquivos dos jogos.
-fn draw_estante(d: &mut Screen, _cfg: &Config, sel: usize, rename_status: Option<&str>) {
-    let x = MARGIN;
-    d.text(x, MARGIN, 2, TEXT, "estante");
-    let rows = [rename_status
-        .unwrap_or("Renomear ROMs para o padrão No-Intro")
-        .to_string()];
-    draw_rows(d, x, &rows, sel);
-    draw_hint(d, "clique numa opção pra executar");
-}
-
-fn draw_sistema(d: &mut Screen, cfg: &Config, sel: usize, core_status: &CoreStatus) {
-    let x = MARGIN;
-    d.text(x, MARGIN, 2, TEXT, "sistema");
-    let rows = [
-        core_row_label(core_status),
-        format!(
-            "Verificar atualizações ao abrir: {}",
-            if cfg.check_updates_on_start {
-                "sim"
-            } else {
-                "não"
+        SEC_ESTANTE => vec![
+            row(tr!("Theme", "Tema"), Ctl::Pick(theme_name(cfg.shelf_theme))),
+            row(
+                tr!("Tonight's pick", "Sugestão da noite"),
+                Ctl::Toggle(cfg.night_pick),
+            ),
+            row(
+                tr!(
+                    "Rename ROMs to No-Intro names",
+                    "Renomear ROMs para o padrão No-Intro"
+                ),
+                Ctl::Value(view.rename.unwrap_or("").to_string()),
+            ),
+        ],
+        SEC_SISTEMA => vec![
+            row(
+                tr!(
+                    "Update the PCSX Rearmed core",
+                    "Atualizar o núcleo PCSX Rearmed"
+                ),
+                Ctl::Value(core_row_value(view.core)),
+            ),
+            row(
+                tr!(
+                    "Check for updates on launch",
+                    "Verificar atualizações ao abrir"
+                ),
+                Ctl::Toggle(cfg.check_updates_on_start),
+            ),
+            row(tr!("Language", "Idioma"), Ctl::Pick(lang_name(cfg.lang))),
+        ],
+        SEC_CONTROLES => Vec::new(),
+        _ => {
+            let files = crate::bios::list(&crate::dirs::bios_dir());
+            if files.is_empty() {
+                return vec![row(
+                    tr!("No BIOS installed", "Nenhuma BIOS instalada"),
+                    Ctl::Value(
+                        tr!(
+                            "put the .BIN file in bios/",
+                            "coloque o arquivo .BIN em bios/"
+                        )
+                        .to_string(),
+                    ),
+                )];
             }
-        ),
-    ];
-    draw_rows(d, x, &rows, sel);
-    draw_hint(d, "clique numa opção pra executar ou alternar");
-}
-
-fn draw_conquistas(
-    d: &mut Screen,
-    cfg: &Config,
-    sel: usize,
-    login: &LoginStatus,
-    editing: Option<usize>,
-    draft: &str,
-) {
-    let x = MARGIN;
-    d.text(x, MARGIN, 2, TEXT, "conquistas");
-    let field = |row: usize, label: &str, value: &str| {
-        if editing == Some(row) {
-            format!("{label}: {draft}_")
-        } else if value.is_empty() {
-            format!("{label}: (vazio)")
-        } else {
-            // Segredos (token, senha) não voltam para a tela, nem
-            // mascarados — só a certeza de que estão lá.
-            if row == RA_ROW_TOKEN {
-                format!("{label}: (configurado)")
-            } else {
-                format!("{label}: {value}")
-            }
+            files
+                .iter()
+                .map(|b| {
+                    let on = cfg.bios_default.as_deref() == Some(b.file.as_str());
+                    (b.label(), Ctl::Toggle(on))
+                })
+                .collect()
         }
-    };
-    let senha_label = if cfg.ra_connect.is_some() {
-        "Senha: (conectado)".to_string()
-    } else {
-        "Senha: (vazio — conecta a lógica das conquistas)".to_string()
-    };
-    let login_label = match login {
-        LoginStatus::Idle => {
-            if cfg.ra_user.is_empty() && cfg.ra_token.is_empty() {
-                "Testar login".to_string()
-            } else {
-                "Testar login (não testado)".to_string()
-            }
-        }
-        LoginStatus::Checking => "Testar login: testando...".to_string(),
-        LoginStatus::Ok(l) => format!("Testar login: ok — {l}"),
-        LoginStatus::Failed(e) => format!("Testar login: {e}"),
-    };
-    let rows = [
-        field(RA_ROW_USER, "Usuário", &cfg.ra_user),
-        field(RA_ROW_TOKEN, "Token da web API", &cfg.ra_token),
-        if editing == Some(RA_ROW_SENHA) {
-            format!("Senha: {draft}_")
-        } else {
-            senha_label
-        },
-        login_label,
-        format!(
-            "Modo hardcore: {}",
-            if cfg.ra_hardcore {
-                "ligado (sem cheats/savestates)"
-            } else {
-                "desligado"
-            }
-        ),
-    ];
-    let mut y = LIST_TOP;
-    for (i, row) in rows.iter().enumerate() {
-        draw_row(d, x, y, row, i == sel);
-        y += ROW_H;
     }
-    d.text(
-        x,
-        y + 8,
-        1,
-        DIM,
-        "token: retroachievements.org -> settings -> web api",
-    );
-    d.text(
-        x,
-        y + 8 + 20,
-        1,
-        DIM,
-        "senha: a mesma do site — libera a lógica e o envio das conquistas",
-    );
-    draw_hint(
-        d,
-        "clique edita, botão direito cola, cmd+c copia -- enter confirma, esc cancela",
-    );
 }
 
-fn draw_controls(d: &mut Screen, cfg: &Config, sel: usize, top: usize, awaiting: Option<usize>) {
-    let x = MARGIN;
-    d.text(x, MARGIN, 2, TEXT, "controles");
-    let mut y = LIST_TOP;
+/// O nome da língua na linha "Idioma".
+fn lang_name(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => tr!("English", "Inglês"),
+        Lang::Pt => "Português (Brasil)",
+    }
+}
 
-    let binds = cfg.keymap.describe();
-    let pads = cfg.padmap.describe();
-    let (_, sh) = d.size();
-    let visible = ((sh as i32 - MARGIN * 2 - 60) / ROW_H).max(1) as usize;
-    for (i, (action, key)) in binds.iter().enumerate().skip(top).take(visible) {
-        let pad = pads.get(i).map(|(_, b)| b.as_str()).unwrap_or("-");
-        let pad = if pad.is_empty() { "-" } else { pad };
-        let label = if awaiting == Some(i) {
-            format!("{action}: aperte uma tecla ou botão do controle... (esc cancela)")
-        } else {
-            format!("{action}: {key} | controle: {pad}")
+/// Uma seção inteira dentro do vidro. Devolve onde ficou o "voltar" do pé.
+fn draw_section(d: &mut Screen, cfg: &Config, sec: usize, view: &SectionView) -> Option<Rect> {
+    let mut p = d.pen(kit::GLASS_W);
+    let p = &mut p;
+    let (x, top, w) = LIST;
+    draw_title(p, tr!("SETTINGS", "CONFIGURAÇÕES"), section_names()[sec]);
+    if sec == SEC_CONTROLES {
+        let (controls, plat) = view.controls;
+        controls.draw(p, plat, cfg);
+    }
+    if sec == SEC_BIOS {
+        let st = Ui::new(13.0, kit::LABEL);
+        let chosen = match &cfg.bios_default {
+            Some(_) => tr!(
+                "the console starts with the marked BIOS",
+                "o console liga com a BIOS marcada"
+            ),
+            None if crate::bios::any_installed(&crate::dirs::bios_dir()) => {
+                tr!(
+                    "none marked: the core picks one",
+                    "nenhuma marcada: o núcleo escolhe sozinho"
+                )
+            }
+            None => "",
         };
-        draw_row(d, x, y, &label, i == sel);
-        y += ROW_H;
+        p.right(x + w - 18.0, 74.0, st, chosen);
     }
 
-    draw_hint(
-        d,
-        "clique numa ação pra trocar a tecla ou o botão do controle -- esc volta pro jogo",
-    );
-}
+    let rows = section_rows(sec, cfg, view);
+    let count = rows.len();
+    let text = kit::hex(0xe8e3db);
+    for (i, (label, ctl)) in rows.iter().enumerate().skip(view.top).take(VISIBLE) {
+        let y = top + (i - view.top) as f32 * ROW_STEP;
+        let (mid, right) = (y + ROW_H / 2.0, x + w - 18.0);
+        if view.sel == Some(i) {
+            draw_lit_row(p, y);
+        }
+        let st = Ui::new(16.0, text);
+        let used = match ctl {
+            Ctl::Toggle(on) => {
+                let (track, knob, kx) = if *on {
+                    (kit::hex(0x3f78c9), kit::hex(0xf3f7ff), 28.0)
+                } else {
+                    (kit::hex(0x3a3631), kit::hex(0x8f897f), 12.0)
+                };
+                p.rr((right - 40.0, mid - 12.0, 40.0, 24.0), 12.0, track);
+                p.disc(right - 40.0 + kx, mid, 10.0, knob);
+                40.0
+            }
+            Ctl::Slider(v, value) => {
+                p.right(right, mid, Ui::new(16.0, kit::INK), value);
+                let (sx, sw) = SLIDER;
+                p.rr((sx, mid - 2.5, sw, 5.0), 2.5, kit::hex(0x3a3631));
+                if *v > 0.0 {
+                    p.rr((sx, mid - 2.5, sw * v, 5.0), 2.5, kit::BLUE);
+                }
+                p.disc(sx + sw * v, mid, 8.5, kit::hex(0xe4dfd7));
+                right - sx
+            }
+            Ctl::Value(value) => {
+                let st = Ui::new(14.0, kit::hex(0xb8b1a6));
+                let value = p.ellipsize(st, value, 380.0);
+                p.right(right, mid, st, &value)
+            }
+            Ctl::Pick(value) => {
+                let arrow = Ui::new(16.0, kit::LABEL);
+                let mut rx = right;
+                rx -= p.right(rx, mid, arrow, "›") + 10.0;
+                rx -= p.right(rx, mid, Ui::new(16.0, kit::INK), value) + 10.0;
+                rx -= p.right(rx, mid, arrow, "‹");
+                right - rx
+            }
+        };
+        let label = p.ellipsize(st, label, w - 36.0 - used - 16.0);
+        p.mid(x + 18.0, mid, st, &label);
+    }
+    draw_list_scroll(p, view.top, count);
 
-/// The one-line help at the bottom of the tube, inside it like the shelf's
-/// own footer text (shared by every section so the sections read the same).
-fn draw_hint(d: &mut Screen, s: &str) {
-    d.text(MARGIN, d.size().1 as i32 - MARGIN, 1, HINT, s);
+    let mut hints: Vec<(&[&str], &str)> = Vec::new();
+    if sec == SEC_CONTROLES {
+        hints.push((&["✚"], tr!("pick the button", "escolhe o botão")));
+    } else {
+        hints.push((&["↕"], tr!("row", "linha")));
+    }
+    // A BIOS só muda com o A.
+    if !matches!(sec, SEC_CONTROLES | SEC_BIOS) {
+        hints.push((&["↔"], tr!("adjust", "ajusta")));
+    }
+    hints.push((&["A"], tr!("change", "muda")));
+    hints.push((&["LB RB"], tr!("section", "seção")));
+    hints.push((&["B"], tr!("back", "volta")));
+    let left = (kit::GLASS_W - p.hints_w(&hints)) / 2.0;
+    let mid = p.height() - 50.0;
+    p.hints(left, mid, &hints).pop()
 }
 
 /// Headless preview of one section (dev/testing) — not part of the
 /// interactive `run` loop. Accepts the section names, plus the old
 /// "main"/"controls" aliases.
 pub fn capture_preview(
+    plat: &Platform,
     cab: &mut Cabinet,
     cfg: &Config,
     screen: &str,
     path: &std::path::Path,
 ) -> Result<()> {
     let sec = match screen {
-        "imagem" | "video" => SEC_IMAGEM,
+        "imagem" | "video" | "som" => SEC_IMAGEM,
         "estante" => SEC_ESTANTE,
         "sistema" => SEC_SISTEMA,
-        "conquistas" => SEC_CONQUISTAS,
+        "bios" => SEC_BIOS,
         "controls" => SEC_CONTROLES,
         _ => SEC_JOGO,
     };
     cab.set_settings_panel(SettingsPanelInfo {
-        title: "configurações".to_string(),
-        sections: SECTION_NAMES.iter().map(|s| s.to_string()).collect(),
+        title: tr!("settings", "configurações").to_string(),
+        sections: section_names().map(str::to_string).to_vec(),
         selected: sec,
     });
-    let render = |d: &mut Screen| match sec {
-        SEC_IMAGEM => draw_imagem(d, cfg, 0),
-        SEC_ESTANTE => draw_estante(d, cfg, 0, None),
-        SEC_SISTEMA => draw_sistema(d, cfg, 0, &CoreStatus::Idle),
-        SEC_CONQUISTAS => draw_conquistas(d, cfg, 0, &LoginStatus::Idle, None, ""),
-        SEC_CONTROLES => draw_controls(d, cfg, 0, 0, None),
-        SEC_BIOS => draw_bios(d, cfg, 0),
-        _ => draw_jogo(d, cfg, 0),
+    let sel = match screen {
+        "som" => 9,
+        "imagem" | "video" => 2,
+        _ => 0,
     };
-    cab.set_close_button(true);
+    let mut controls = ControlsScreen::new();
+    controls.sel = sel;
+    let view = SectionView {
+        sel: Some(sel),
+        top: scroll_to(0, sel, row_count(sec)),
+        controls: (&controls, plat),
+        core: &CoreStatus::Idle,
+        rename: None,
+    };
+    let render = |d: &mut Screen| {
+        draw_section(d, cfg, sec, &view);
+    };
     cab.capture_settings(BG, render, path)
         .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 
-fn draw_row(d: &mut Screen, x: i32, y: i32, label: &str, selected: bool) {
-    let (cursor, color) = if selected { ("> ", TEXT) } else { ("  ", DIM) };
-    d.text(x, y, 1, color, &format!("{cursor}{label}"));
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// A seção BIOS: uma linha por arquivo em `bios/`, com a informação da
-/// própria ROM; a escolhida como padrão leva a marca.
-fn draw_bios(d: &mut Screen, cfg: &Config, sel: usize) {
-    let x = MARGIN;
-    d.text(x, MARGIN, 2, TEXT, "bios");
-    let mut y = LIST_TOP;
-    let files = crate::bios::list(&crate::dirs::bios_dir());
-    if files.is_empty() {
-        d.text(
-            x,
-            y,
-            1,
-            DIM,
-            "nenhuma BIOS em bios/ — coloque o arquivo .BIN lá",
-        );
-        return;
+    #[test]
+    fn clicks_land_on_the_row_they_point_at() {
+        let row = |i: f32| LIST.1 + ROW_STEP * i + 5.0;
+        assert_eq!(list_row_at(100.0, LIST.1 - 1.0, 0, 7), None);
+        assert_eq!(list_row_at(100.0, row(0.0), 0, 7), Some(0));
+        assert_eq!(list_row_at(100.0, row(2.0), 3, 14), Some(5));
+        // Abaixo da última linha e fora da lista: nada.
+        assert_eq!(list_row_at(100.0, row(3.0), 0, 3), None);
+        assert_eq!(list_row_at(100.0, row(VISIBLE as f32), 0, 14), None);
+        assert_eq!(list_row_at(20.0, row(0.0), 0, 7), None);
     }
-    let chosen = cfg
-        .bios_default
-        .clone()
-        .unwrap_or_else(|| "automático (o core varre a pasta)".into());
-    d.text(x, y, 1, DIM, &format!("padrão: {chosen}"));
-    y += ROW_H + 8;
-    for (i, info) in files.iter().enumerate() {
-        let mut label = info.label();
-        if cfg.bios_default.as_deref() == Some(info.file.as_str()) {
-            label.push_str("  ← padrão");
+
+    #[test]
+    fn the_list_scrolls_to_keep_the_choice_in_view() {
+        assert_eq!(scroll_to(0, VISIBLE - 1, 14), 0);
+        assert_eq!(scroll_to(0, VISIBLE, 14), 1);
+        assert_eq!(scroll_to(6, 2, 14), 2);
+        assert_eq!(scroll_to(0, 13, 14), 14 - VISIBLE);
+        assert_eq!(scroll_to(5, 1, 3), 0);
+    }
+
+    #[test]
+    fn sections_go_around_both_ways() {
+        assert_eq!(section_names().len(), SECTIONS);
+        assert_eq!(step_section(SEC_CONTROLES, false), SEC_BIOS);
+        for sec in 0..SECTIONS {
+            assert_eq!(step_section(step_section(sec, true), false), sec);
         }
-        let (cursor, color) = if i == sel { ("> ", TEXT) } else { ("  ", DIM) };
-        d.text(x, y, 1, color, &format!("{cursor}{label}"));
-        y += ROW_H;
     }
 }

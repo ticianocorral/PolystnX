@@ -24,46 +24,89 @@ pub(super) fn list_cards(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A biblioteca com a informação de cada card (plano revision: "lista com
-/// todos existentes, com as infos dos blocos salvos neles, inclusive com os
-/// ícones dos jogos"): ícone do primeiro save + "N/15 blocos" no rótulo.
-/// A linha 0 é sempre "(criar cartão novo)".
-pub(super) type CardModalRow = (String, bool, Option<(u32, u32, Vec<u8>)>);
+/// O estado da tela dos memory cards: a lista em ordem, o card em destaque
+/// e se está pedindo a confirmação de apagar.
+#[derive(Debug, Default)]
+pub(super) struct CardsScreen {
+    pub(super) list: Vec<PathBuf>,
+    pub(super) selected: usize,
+    pub(super) confirm_delete: bool,
+}
 
-pub(super) fn card_rows_with_icons(
-    dir: &Path,
-    current: Option<&Path>,
-) -> (Vec<CardModalRow>, Vec<PathBuf>) {
-    let mut cards = list_cards(dir);
-    cards.sort();
-    let mut rows = vec![("(criar cartão novo)".to_string(), true, None)];
-    for card in &cards {
-        let name = card
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let info = crate::memcard::inspect(card);
-        let (label, icon) = match info {
-            Some(info) => {
-                // Um card só vive em um slot — o rótulo diz qual.
-                let where_ = if current == Some(card.as_path()) {
-                    " - no slot 1"
-                } else {
-                    ""
-                };
-                (
-                    format!("{name} - {}/15 blocos{}", info.used, where_),
-                    info.saves
-                        .first()
-                        .and_then(|s| s.icon.clone())
-                        .map(|d| (16u32, 16u32, d)),
-                )
-            }
-            None => (format!("{name} - inválido"), None),
-        };
-        rows.push((label, true, icon));
+impl CardsScreen {
+    pub(super) fn selected_path(&self) -> Option<&PathBuf> {
+        self.list.get(self.selected)
     }
-    (rows, cards)
+
+    /// Relê a pasta e manda para a TV. `focus` põe o destaque naquele card
+    /// (o recém-criado, o renomeado, o encaixado); sem ele o destaque fica
+    /// onde estava, dentro da lista.
+    pub(super) fn show(
+        &mut self,
+        cab: &mut Cabinet,
+        dir: &Path,
+        seated: Option<&Path>,
+        focus: Option<&Path>,
+    ) {
+        cab.set_cards(self.reload(dir, seated, focus));
+    }
+
+    pub(super) fn reload(
+        &mut self,
+        dir: &Path,
+        seated: Option<&Path>,
+        focus: Option<&Path>,
+    ) -> CardsView {
+        self.list = list_cards(dir);
+        self.list.sort();
+        let at = |p: &Path| self.list.iter().position(|c| c == p);
+        if let Some(i) = focus.and_then(at) {
+            self.selected = i;
+        }
+        self.selected = self.selected.min(self.list.len().saturating_sub(1));
+        CardsView {
+            cards: self.list.iter().map(|p| card_entry(p)).collect(),
+            selected: self.selected,
+            seated: seated.and_then(at),
+            confirm_delete: self.confirm_delete,
+        }
+    }
+}
+
+/// Um card da pasta como a tela o mostra.
+fn card_entry(path: &Path) -> CardEntry {
+    let name = crate::memcard::card_name(Some(path)).unwrap_or_default();
+    let Some(info) = crate::memcard::inspect(path) else {
+        return CardEntry {
+            name,
+            ..CardEntry::default()
+        };
+    };
+    CardEntry {
+        name,
+        valid: true,
+        used: info
+            .saves
+            .iter()
+            .flat_map(|s| s.blocks.iter().copied())
+            .collect(),
+        saves: info
+            .saves
+            .into_iter()
+            .map(|s| {
+                let blocks = crate::memcard::blocks_label(&s.blocks);
+                CardSaveRow {
+                    detail: if s.product.is_empty() || s.product == s.title {
+                        blocks
+                    } else {
+                        format!("{}, {blocks}", s.product)
+                    },
+                    title: s.title,
+                    icon: s.icon,
+                }
+            })
+            .collect(),
+    }
 }
 
 // --- core em thread própria (plano revision: "faca tudo") ------------------

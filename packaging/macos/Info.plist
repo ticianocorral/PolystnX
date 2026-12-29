@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>PolystnX</string>
+	<string>PolyStnX</string>
 	<key>CFBundleDisplayName</key>
-	<string>PolystnX</string>
+	<string>PolyStnX</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.ticianocorral.polystnx</string>
 	<key>CFBundleVersion</key>

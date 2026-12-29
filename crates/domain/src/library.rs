@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::disc::{DiscError, DiscId};
 
-/// Discos que o app aceita. Só `.chd` (plano §2: "CHD como único formato").
+/// Discos que o app aceita. Só `.chd` (plano §2: "CHD como único formato"),
+/// solto ou dentro de um `.poly` ([`crate::poly`]).
 pub const DISC_EXTS: [&str; 1] = ["chd"];
 
 /// Lista de discos de um jogo multi-disco: um `.m3u` é UM jogo com N discos.
@@ -89,8 +90,9 @@ pub fn scan_with(dir: &Path, cache: &mut DiscCache) -> std::io::Result<Vec<Scann
                 );
                 continue;
             }
-            let is_game =
-                DISC_EXTS.contains(&ext.as_str()) || PLAYLIST_EXTS.contains(&ext.as_str());
+            let is_game = DISC_EXTS.contains(&ext.as_str())
+                || PLAYLIST_EXTS.contains(&ext.as_str())
+                || ext == crate::poly::EXT;
             if !is_game {
                 continue;
             }
@@ -191,8 +193,8 @@ mod tests {
     use super::*;
 
     /// O serial lido de um CHD real não é reproduzível em teste unitário
-    /// (precisa de um CHD de verdade — provado em `polystnx-ra`'s tests e
-    /// no `docs/fase-2.md`); o que é reproduzível aqui é o cache.
+    /// (precisa de um CHD de verdade — provado no
+    /// `docs/fase-2.md`); o que é reproduzível aqui é o cache.
     #[test]
     fn disc_cache_roundtrip_and_mtime_invalidation() {
         let dir = std::env::temp_dir().join(format!("disccache-{}", std::process::id()));

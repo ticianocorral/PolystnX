@@ -11,7 +11,7 @@ fn main() -> anyhow::Result<()> {
     log::info!("setup_click: iniciando (clique no continuar em 800ms)");
     let mut plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1920, 1080, true)
+        .create_cabinet("PolyStnX", 1920, 1080, true)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
 
     log::info!("agendando cliques no 'continuar' (640,745) em 800ms e 1800ms");

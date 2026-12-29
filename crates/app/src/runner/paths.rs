@@ -60,6 +60,13 @@ pub(super) fn disc_stamp_path(save_dir: &Path, title: &str, slot: u8) -> PathBuf
     game_dir(save_dir, title).join(format!("{slot}.disc"))
 }
 
+/// `true` se o carimbo `stamp` de um state é do disco em `rom`. Compara sem
+/// a extensão: o mesmo jogo empacotado (`jogo.chd` → `jogo.poly`) segue
+/// sendo o mesmo disco.
+pub(super) fn same_disc(stamp: &str, rom: &Path) -> bool {
+    Path::new(stamp.trim()).file_stem() == rom.file_stem()
+}
+
 /// The disc's file name, for the state stamps (`jogo.chd`).
 pub(super) fn disc_name(rom: &Path) -> String {
     rom.file_name()

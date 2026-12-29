@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Metainfo do PolystnX para o Flathub/AppStream. O id tem que bater com o
+<!-- Metainfo do PolyStnX para o Flathub/AppStream. O id tem que bater com o
      do manifest (io.github.ticianocorral.PolystnX). Inglês como base (sem
      xml:lang) e tradução pt-BR em cada elemento traduzível. -->
 <component type="desktop-application">
@@ -9,24 +9,24 @@
   <developer id="io.github.ticianocorral">
     <name translatable="no">ticianocorral</name>
   </developer>
-  <name>PolystnX</name>
+  <name>PolyStnX</name>
   <summary>A whole PlayStation console on your TV — CRT tube, memory cards and spinning disc</summary>
   <summary xml:lang="pt-BR">Um console de PlayStation inteiro na sua TV — tubo CRT, memory cards e disco girando</summary>
   <description>
     <p>
-      PolystnX is a free, personal and non-commercial PlayStation 1
+      PolyStnX is a free, personal and non-commercial PlayStation 1
       emulator that puts the whole console on screen: the CRT TV, the case
       with two real memory card ports, a game shelf with covers — and the
       real BIOS boot animation when you flip Power.
     </p>
     <p xml:lang="pt-BR">
-      PolystnX é um emulador de PlayStation 1 pessoal, livre e sem fins
+      PolyStnX é um emulador de PlayStation 1 pessoal, livre e sem fins
       comerciais que põe o console inteiro na tela: a TV de tubo, o
       gabinete com as duas portas de memory card de verdade, a estante de
       jogos com capas — e o boot real da BIOS quando você aciona o Power.
     </p>
     <p>
-      Games run through the SwanStation libretro core, downloaded by the
+      Games run through the PCSX Rearmed libretro core, downloaded by the
       app itself on first use from the official libretro buildbot (never
       bundled). Discs are .chd files — convert your cue/bin copies with
       chdman, outside the app — and multi-disc games are handled by an
@@ -37,7 +37,7 @@
       name, year, publisher, IGDB ratings and HowLongToBeat times offline.
     </p>
     <p xml:lang="pt-BR">
-      Os jogos rodam pelo core SwanStation (libretro), baixado pelo
+      Os jogos rodam pelo core PCSX Rearmed (libretro), baixado pelo
       próprio app no primeiro uso, do buildbot oficial do libretro (nunca
       embutido). Os discos são .chd — converta os seus cue/bin com o
       chdman, fora do app — e jogos multi-disco ficam por conta de um
@@ -61,14 +61,8 @@
       também são por sua conta: a tela de setup guia o download do core, a
       checagem da BIOS e a pasta de jogos.
     </p>
-    <p>
-      Note: the user interface is currently available in Portuguese
-      (Brazil) only.
-    </p>
-    <p xml:lang="pt-BR">
-      Nota: a interface do app está disponível, por enquanto, apenas em
-      português do Brasil.
-    </p>
+    <p>The user interface is available in Portuguese (Brazil) and English.</p>
+    <p xml:lang="pt-BR">A interface está disponível em português do Brasil e em inglês.</p>
   </description>
   <launchable type="desktop-id">io.github.ticianocorral.PolystnX.desktop</launchable>
   <icon type="stock">io.github.ticianocorral.PolystnX</icon>
@@ -77,17 +71,17 @@
   <url type="bugtracker">https://github.com/ticianocorral/PolystnX/issues</url>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/ticianocorral/PolystnX/v1.2.2-beta/site/assets/screenshot.jpg</image>
+      <image>https://raw.githubusercontent.com/ticianocorral/PolystnX/v3.0.1/site/assets/screenshot.jpg</image>
       <caption>A game running on the CRT tube, with the PSX panel beside it</caption>
       <caption xml:lang="pt-BR">Um jogo rodando no tubo CRT, com o painel do PSX ao lado</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/ticianocorral/PolystnX/v1.2.2-beta/site/assets/estante.jpg</image>
-      <caption>The game shelf with 3D boxes and wooden shelves</caption>
-      <caption xml:lang="pt-BR">A estante de jogos com capas 3D e prateleiras de madeira</caption>
+      <image>https://raw.githubusercontent.com/ticianocorral/PolystnX/v3.0.1/site/assets/estante.jpg</image>
+      <caption>The game shelf with 3D boxes, in the PS1 console theme</caption>
+      <caption xml:lang="pt-BR">A estante de jogos com capas 3D, no tema console PS1</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/ticianocorral/PolystnX/v1.2.2-beta/packaging/flatpak/screenshots/setup.png</image>
+      <image>https://raw.githubusercontent.com/ticianocorral/PolystnX/v3.0.1/packaging/flatpak/screenshots/setup.png</image>
       <caption>First-run setup: core download and BIOS validation</caption>
       <caption xml:lang="pt-BR">Setup de primeiro uso: download do core e validação da BIOS</caption>
     </screenshot>
@@ -113,6 +107,17 @@
     <category>Emulator</category>
   </categories>
   <releases>
+    <release version="3.0.1" date="2026-12-29">
+      <description>
+        <p>The whole room redesigned: shelf, settings and notebook inside
+        the TV, a PS1 console shelf theme, one file per game (.poly), two
+        players, English, and an in-game menu on the gamepad.</p>
+        <p xml:lang="pt-BR">A sala inteira redesenhada: estante,
+        configurações e caderno dentro da TV, tema console PS1 na estante,
+        um arquivo por jogo (.poly), dois jogadores, inglês e o menu do jogo
+        no controle.</p>
+      </description>
+    </release>
     <release version="1.2.2-beta" date="2026-10-12">
       <description>
         <p>Removed the run-ahead option: the game always runs at full

@@ -16,12 +16,9 @@ baixe o core, inclua o texto da GPL junto.
 O app também **não distribui BIOS de console** — o arquivo `SCPH*.BIN` é
 fornecido por quem roda, em `bios/`, e nunca é baixado nem embarcado.
 
-## rcheevos (MIT) e zlib do crate `chd`
+## Leitura de discos `.chd`
 
-`crates/ra/vendor/rcheevos/` é o snapshot *develop* do
-[rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT), compilado
-com o `rhash` de disco (sem LUA, sem zip, sem imagens criptografadas). O
-parsing de CHD do hashing é feito em Rust pelo crate
+O parsing de CHD é feito em Rust pelo crate
 [`chd`](https://crates.io/crates/chd) (MIT/Apache), que puxa
 [`flate2`](https://crates.io/crates/flate2) (MIT/Apache) para as compressões
 zlib/deflate do formato.
@@ -30,22 +27,14 @@ zlib/deflate do formato.
 
 A camada de plataforma usa [SDL3](https://www.libsdl.org/), sob a licença zlib.
 
-## snes_ntsc (LGPL v2.1+) — presente, sem consumidor
-
-`crates/ntsc/vendor/snes_ntsc/` contém `snes_ntsc` 0.2.2 de Shay Green (blargg),
-herdado do irmão de SNES (LGPL v2.1+). O PSX nasce **sem** filtro composto
-(plano §2) — o crate compila, mas nenhum frame passa por ele. Removê-lo do
-workspace é limpeza futura; enquanto estiver lá, o aviso LGPL fica.
-
 ## libretro-database — pasta `cht` (Fase 4, revisão)
 
 `crates/domain/src/cheats_data.txt` embute a pasta `cht` inteira do
 [`libretro-database`](https://github.com/libretro/libretro-database) pro
-SNES — `github.com/libretro/libretro-database/tree/master/cht/Nintendo%20-%20Super%20Nintendo%20Entertainment%20System`,
-gerado por `scripts/gen_cheats_data.py` (revisão: antes era uma lista
-curada de ~20 jogos escolhidos a dedo; agora é a base toda, ~2400 jogos,
-pra cobrir qualquer ROM que o jogador adicionar, não só as poucas
-testadas na hora). (O plano, §4.4, citava MIT de memória — o `LICENSE` do
+PlayStation — `github.com/libretro/libretro-database/tree/master/cht/Sony%20-%20PlayStation`,
+gerado por `scripts/gen_cheats_data.py` a partir do commit `ebd0536`
+(28/12/2026): ~1600 jogos, com uma lista por região e aparelho.
+(O plano, §4.4, citava MIT de memória — o `LICENSE` do
 repositório é na verdade **CC BY-SA 4.0**; corrigido aqui.)
 
 Diferente da revisão anterior deste arquivo: desta vez tanto o código de
@@ -64,43 +53,6 @@ foi gerado, prova de que não é uma cópia opaca).
 > [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 > Copyright dos respectivos colaboradores do projeto libretro.
 > `crates/domain/src/cheats_data.txt` é distribuído sob os mesmos termos.
-
-## TOSEC — ano/editora embutidos (Fase 4, revisão)
-
-`crates/domain/src/tosec_data.txt` embute um recorte do datfile SNES
-"Games" do [TOSEC](https://www.tosecdev.org/) (The Old School Emulation
-Center), gerado por `scripts/gen_tosec_data.py`. Só duas informações são
-guardadas por CRC32: **ano** e **editora** — extraídas do nome que o
-TOSEC dá a cada jogo (o formato usa parênteses, ex.
-`"Chrono Trigger (1995)(Square)(US)"`), não copiadas do dat de outra
-forma. O TOSEC não tem campos `<year>`/`<publisher>` próprios como um dat
-Logiqx/No-Intro — o nome catalogado É a única fonte dessas duas datas.
-
-Diferente da base de cheats acima, o TOSEC **não publica uma licença
-explícita** para o conteúdo dos seus datfiles (o GPL mencionado no site é
-da ferramenta de CMS Joomla, não dos dados). Por isso, só os dois fatos
-nus (um ano, um nome de editora) são embutidos — nunca o nome catalogado
-do TOSEC nem sua descrição completa; o título mostrado na estante e no
-painel do app continua vindo do cabeçalho da própria ROM ou de um DAT
-No-Intro opcional, exatamente como antes. Um DAT No-Intro do usuário, se
-carregado, sempre tem prioridade sobre esse ano/editora embutido quando
-os dois concordam em ter a mesma informação (`catalog.rs::info_lines`).
-
-**Cobertura ampliada via DAT-o-MATIC (No-Intro), sem embutir nada dele.**
-Um dump específico (ex. uma revisão "(Rev 1)") às vezes não bate com
-nenhuma entrada catalogada pelo TOSEC por CRC32, mesmo quando o TOSEC
-claramente conhece o jogo sob outro dump. `scripts/gen_tosec_data.py`
-aceita opcionalmente o dat oficial do SNES do
-[No-Intro](https://datomatic.no-intro.org/) (baixado manualmente pelo
-site — sem link direto, mesma situação de sempre) só para ler a relação
-`id`/`cloneofid` de cada `<game>` — "estes CRC32s são revisões/regiões do
-mesmo jogo" — e propagar o ano/editora já extraído do TOSEC para outros
-CRC32s da mesma família que o TOSEC não catalogou sozinho. Nenhum nome,
-descrição ou outro texto do No-Intro é lido para o arquivo final; o valor
-gravado continua sendo 100% o ano/editora que o TOSEC forneceu para
-algum membro da família, só aplicado a mais hashes.
-
-
 
 ## Efeitos sonoros do console (Pixabay)
 
@@ -137,28 +89,24 @@ cliques mecânicos sintetizados.
 "Super Nintendo", "Super Famicom", "SNES" e o trade dress do console são marcas
 da Nintendo. O console na cena é "inspirado em", não uma réplica (plano §7).
 
-## rcheevos (runtime de conquistas)
-
-`crates/ra/vendor/rcheevos/` embute um snapshot do
-[rcheevos](https://github.com/RetroAchievements/rcheevos) (develop), licenciado
-sob **zlib** — só o avaliador de condições (`rcheevos/`) e utilitários
-(`rc_compat`, `rc_util`, `md5`); sem cliente completo, sem hashing de disco.
-Compilado por `crates/ra/build.rs` com `RC_DISABLE_LUA` e `RC_HASH_NO_DISC`.
-O texto integral da licença acompanha o repositório vendido.
-
-## RetroAchievements (serviço)
-
-Conquistas, badges e dados de jogos são © [RetroAchievements](https://retroachievements.org)
-e seus usuários; o app só faz cache local (`saves/ra-cache/`) do que a conta
-do próprio jogador acessa, identifica-se via User-Agent próprio e usa o token
-de Web API gerado pelo próprio usuário.
-
 ## lopdf (crate Rust)
 
 Parser de PDF usado pelo leitor de manuais (`crates/app/src/manual.rs`):
-[lopdf](https://github.com/J-F-Liu/lopdf), licenciado sob **MIT** — o app
-apenas extrai as imagens de páginas embutidas dos PDFs que o próprio
-usuário coloca em `assets/manual/`; nada de PDF é distribuído com o app.
+[lopdf](https://github.com/J-F-Liu/lopdf), licenciado sob **MIT** . Só
+entra quando o pdfium (abaixo) não está disponível: extrai as imagens
+embutidas dos PDFs que o próprio usuário coloca em `assets/manual/`; nenhum
+manual de jogo é distribuído com o app.
+
+## pdfium (biblioteca C++)
+
+Desenha as páginas dos manuais em PDF:
+[pdfium](https://pdfium.googlesource.com/pdfium/) (BSD-3-Clause e
+Apache-2.0), pelo crate
+[pdfium-render](https://github.com/ajrcarey/pdfium-render) (MIT/Apache-2.0).
+O DMG, o AppImage, o Flatpak e o zip do Windows levam o binário pronto de
+[pdfium-binaries](https://github.com/bblanchon/pdfium-binaries), conferido
+por SHA-256 (`packaging/fetch-pdfium.sh`), com a licença em
+`pdfium-LICENSE.txt`.
 
 ## Sons de foley (power/reset — Pixabay; cd_seek — YouTube; beep de boot — Pixabay/Freesound)
 
@@ -171,10 +119,13 @@ PlayStation publicado em
 [youtube.com/watch?v=5avty_d1rTI](https://www.youtube.com/watch?v=5avty_d1rTI),
 usado como efeito sonoro do leitor durante as hesitações do emulador.
 
-## Fonte dos botões do console (Inter Bold)
+## Fontes da interface (Inter e VT323)
 
-As palavras POWER, RESET e OPEN gravadas nos botões do console usam a fonte
-[Inter](https://rsms.me/inter/) (Rasmus Andersson), peso Bold, embutida em
-`crates/platform/assets/Inter-Bold.otf` e licenciada sob a
-[SIL Open Font License 1.1](https://openfontlicense.org). A renderização usa a
-crate [ab_glyph](https://crates.io/crates/ab_glyph) (Apache-2.0).
+Todo o texto do gabinete, do painel e das telas da TV usa a fonte
+[Inter](https://rsms.me/inter/) (Rasmus Andersson); o "AV 1", o volume, o
+menu de imagem e o relógio da sessão usam a
+[VT323](https://github.com/phoikoi/VT323) (Peter Hull). As duas são
+licenciadas sob a [SIL Open Font License 1.1](https://openfontlicense.org) e
+estão embutidas em `crates/platform/assets/fonts/`, com o texto da licença
+ao lado. A renderização usa a crate
+[fontdue](https://crates.io/crates/fontdue) (MIT/Apache-2.0/Zlib).

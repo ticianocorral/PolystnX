@@ -11,9 +11,9 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| "/tmp/setup.bmp".into());
     let plat = polystnx_platform::Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    cab.set_nameplate("PolystnX v0.14.0\nPCSX Rearmed r26");
+    cab.set_nameplate("PolyStnX v0.14.0\nPCSX Rearmed r26");
     cab.set_nameplate_updates(true, true);
     idle::capture_preview(
         &mut cab,

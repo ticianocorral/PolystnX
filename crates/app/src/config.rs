@@ -13,10 +13,82 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use polystnx_platform::tr::Lang;
 use polystnx_platform::{KeyMap, PadButton, PadMap};
 use serde::Deserialize;
 
+/// O tema do móvel da estante — gravado como a palavra no `polystnx.cfg`
+/// (`shelf_theme = "wood"` / `"metal"` / `"hifi"` / `"memphis"` /
+/// `"arcade"` / `"ps1"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShelfTheme {
+    /// A estante de madeira: fundo com veios, prateleiras de tábua e
+    /// suportes de acrílico.
+    Wood,
+    /// O expositor de metal da locadora: chapa perfurada no fundo,
+    /// montantes com cremalheira, prateleiras de aço com canaleta de preço
+    /// e um arame cromado segurando as caixas.
+    Metal,
+    /// O rack de som preto da sala: laminado "black ash", frisos
+    /// prateados e prateleiras de vidro fumê.
+    HiFi,
+    /// O quarto dos anos 90: papel de parede Memphis, móvel laqueado
+    /// branco com fita colorida.
+    Memphis,
+    /// O fliperama: carpete com desenho fluorescente, neon rosa nos
+    /// montantes e neon azul nas prateleiras.
+    Arcade,
+    /// O tema só do PolyStnX: prateleiras no plástico cinza do console e o
+    /// fundo azul com esferas da BIOS do PlayStation. É o padrão.
+    #[default]
+    Ps1,
+}
+
+impl ShelfTheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ShelfTheme::Wood => "wood",
+            ShelfTheme::Metal => "metal",
+            ShelfTheme::HiFi => "hifi",
+            ShelfTheme::Memphis => "memphis",
+            ShelfTheme::Arcade => "arcade",
+            ShelfTheme::Ps1 => "ps1",
+        }
+    }
+
+    /// O próximo móvel, em círculo.
+    pub fn cycle(self) -> Self {
+        match self {
+            ShelfTheme::Wood => ShelfTheme::Metal,
+            ShelfTheme::Metal => ShelfTheme::HiFi,
+            ShelfTheme::HiFi => ShelfTheme::Memphis,
+            ShelfTheme::Memphis => ShelfTheme::Arcade,
+            ShelfTheme::Arcade => ShelfTheme::Ps1,
+            ShelfTheme::Ps1 => ShelfTheme::Wood,
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" => Some(ShelfTheme::default()),
+            "wood" | "madeira" => Some(ShelfTheme::Wood),
+            "metal" => Some(ShelfTheme::Metal),
+            "hifi" | "rack" => Some(ShelfTheme::HiFi),
+            "memphis" | "quarto" => Some(ShelfTheme::Memphis),
+            "arcade" | "fliperama" => Some(ShelfTheme::Arcade),
+            "ps1" | "console" => Some(ShelfTheme::Ps1),
+            _ => None,
+        }
+    }
+}
+
 pub struct Config {
+    /// A língua dos textos.
+    pub lang: Lang,
+    /// O móvel da estante.
+    pub shelf_theme: ShelfTheme,
+    /// O botão "sugestão" na estante, que sorteia um jogo.
+    pub night_pick: bool,
     pub fullscreen: bool,
     /// Check GitHub for a newer app release, and the buildbot for a fresher
     /// PCSX Rearmed core, once at startup (plan revision) — a settings-screen
@@ -36,40 +108,30 @@ pub struct Config {
     pub tv_volume: u8,
     /// Menu de imagem da TV: brilho, contraste, cor e nitidez (0..=100).
     pub tv_picture: [u8; 4],
-    /// LEGADO: o suporte ao CONTROLE 2 saiu do painel (plan revision,
-    /// "no momento") — o campo morre na leitura, sem efeito.
+    /// O som do jogo sai pelo alto-falante da TV (mono e abafado), e não
+    /// em estéreo cheio.
+    pub tv_speaker: bool,
+    /// O apito de ~15 kHz do flyback com a TV ligada.
+    pub flyback_whine: bool,
+    /// A imagem parada por horas marca o tubo.
+    pub burn_in: bool,
     /// A BIOS padrão (nome do arquivo em `bios/`); `None` = o core varre a
     /// pasta como sempre fez.
     pub bios_default: Option<String>,
-    /// RetroAchievements account (plan: `docs/plano-retroachievements.md`,
-    /// fase 1) — the username and the web-API token the user generates on
-    /// retroachievements.org (Settings → Web API). Both empty (the default)
-    /// keeps every RA feature off: no network call, no UI beyond the
-    /// settings rows themselves.
-    pub ra_user: String,
-    pub ra_token: String,
-    /// Hardcore mode for achievements (default on once an account exists) —
-    /// cheats/savestates/run-ahead lock during play. Meaningful from fase 3
-    /// on; persisted now so the setting doesn't move later.
-    pub ra_hardcore: bool,
     /// O card encaixado em cada slot do console (plan revision: "deve sempre
     /// utilizar o card que está inserido no console") — caminhos para os
     /// `.mcr` da pasta memcards, persistidos para sobreviver ao app. `None`
     /// = slot vazio (o jogo vê um card vazio efêmero e não salva em nada).
     pub card_slot1: Option<String>,
     pub card_slot2: Option<String>,
-    /// Connect login token (plan revision — a web API key não serve mais a
-    /// lógica das conquistas: o campo `MemAddr` da rota velha chega
-    /// hashado). Nasce do `r=login2` com usuário+senha na tela de
-    /// configurações; a senha em si nunca é gravada. `None` = conta ainda
-    /// não conectada — a estante não identifica nada até conectar.
-    pub ra_connect: Option<String>,
     pub keymap: KeyMap,
     /// Gamepad-button layout (`[gamepad]`): which SDL gamepad button drives
     /// each PS1 button. Rebindable in the settings screen alongside the
     /// keyboard — clones and native-driver paths can land a press in the
     /// wrong slot, so the layout is the user's to fix.
     pub padmap: PadMap,
+    /// O mapa do segundo controle (`[gamepad2]`).
+    pub padmap2: PadMap,
     /// Where it was read from (or freshly written), for logging and for
     /// `save()`.
     pub source: Option<PathBuf>,
@@ -77,6 +139,13 @@ pub struct Config {
 
 #[derive(Deserialize, Default)]
 struct Raw {
+    lang: Option<String>,
+    night_pick: Option<bool>,
+    tv_speaker: Option<bool>,
+    flyback_whine: Option<bool>,
+    burn_in: Option<bool>,
+    #[serde(default)]
+    shelf_theme: Option<String>,
     #[serde(default)]
     fullscreen: Option<bool>,
     #[serde(default)]
@@ -94,17 +163,11 @@ struct Raw {
     card_slot2: Option<String>,
     bios_default: Option<String>,
     #[serde(default)]
-    ra_user: Option<String>,
-    #[serde(default)]
-    ra_token: Option<String>,
-    #[serde(default)]
-    ra_hardcore: Option<bool>,
-    #[serde(default)]
-    ra_connect: Option<String>,
-    #[serde(default)]
     keyboard: BTreeMap<String, String>,
     #[serde(default)]
     gamepad: BTreeMap<String, String>,
+    #[serde(default)]
+    gamepad2: BTreeMap<String, String>,
 }
 
 impl Config {
@@ -124,6 +187,9 @@ impl Config {
     /// se recupera sozinho.
     fn load_at(path: Option<PathBuf>, required: bool) -> Result<Self> {
         let mut cfg = Config {
+            lang: Lang::default(),
+            shelf_theme: ShelfTheme::default(),
+            night_pick: false,
             // Estados de PSX são grandes (MB) e o core é pesado — o
             // run-ahead de PSX nasce desligado (plano §3.1); medição na
             // Fase 1 decide se 1 volta.
@@ -137,15 +203,15 @@ impl Config {
             av_composto: true,
             tv_volume: 16,
             tv_picture: [50; 4],
+            tv_speaker: false,
+            flyback_whine: false,
+            burn_in: false,
             card_slot1: None,
             card_slot2: None,
             bios_default: None,
-            ra_user: String::new(),
-            ra_token: String::new(),
-            ra_hardcore: true,
-            ra_connect: None,
             keymap: KeyMap::defaults(),
             padmap: PadMap::defaults(),
+            padmap2: PadMap::defaults(),
             source: path.clone(),
         };
 
@@ -176,7 +242,7 @@ impl Config {
                     );
                     std::fs::rename(&path, &bad)
                         .with_context(|| format!("renomeando {}", path.display()))?;
-                    // O `.bad` leva o token do RA: um cfg editado à mão costuma
+                    // O `.bad` pode levar o token do RA de um cfg antigo: um cfg editado à mão costuma
                     // voltar 0644 do editor, e o rename preserva o modo.
                     #[cfg(unix)]
                     {
@@ -207,6 +273,26 @@ impl Config {
         if let Some(f) = raw.fullscreen {
             self.fullscreen = f;
         }
+        if let Some(name) = raw.shelf_theme {
+            match ShelfTheme::parse(&name) {
+                Some(theme) => self.shelf_theme = theme,
+                None => log::warn!("[config] shelf_theme = {name:?}: tema desconhecido, ignorado"),
+            }
+        }
+        if let Some(name) = raw.lang {
+            match Lang::parse(&name) {
+                Some(lang) => self.lang = lang,
+                None => log::warn!("[config] lang = {name:?}: só en ou pt, ignorado"),
+            }
+        }
+        for (field, value) in [
+            (&mut self.night_pick, raw.night_pick),
+            (&mut self.tv_speaker, raw.tv_speaker),
+            (&mut self.flyback_whine, raw.flyback_whine),
+            (&mut self.burn_in, raw.burn_in),
+        ] {
+            *field = value.unwrap_or(*field);
+        }
         if let Some(c) = raw.check_updates_on_start {
             self.check_updates_on_start = c;
         }
@@ -234,20 +320,6 @@ impl Config {
         if let Some(b) = raw.bios_default.clone() {
             self.bios_default = Some(b);
         }
-        if let Some(u) = raw.ra_user {
-            self.ra_user = u;
-        }
-        if let Some(t) = raw.ra_token {
-            self.ra_token = t;
-        }
-        if let Some(h) = raw.ra_hardcore {
-            self.ra_hardcore = h;
-        }
-        // Connect token só chega pelo login da tela de configurações — mas
-        // respeita um que tenha sido colado à mão no arquivo.
-        if let Some(c) = raw.ra_connect {
-            self.ra_connect = (!c.is_empty()).then_some(c);
-        }
         for (action, key) in &raw.keyboard {
             let Ok(b) = action.parse::<PadButton>() else {
                 // Not a gameplay button — either a typo, or (most likely for
@@ -260,24 +332,28 @@ impl Config {
                 continue;
             };
             // Uma tecla inválida perde só ela — não o arquivo inteiro (que
-            // levaria junto o login do RA e os mapas dos controles).
+            // levaria junto os mapas dos controles).
             if let Err(e) = self.keymap.bind_pad(key, b) {
                 log::warn!("[keyboard] {action}: {e} — ignorado");
             }
         }
-        for (action, button) in &raw.gamepad {
-            let Ok(b) = action.parse::<PadButton>() else {
-                log::warn!("[gamepad] {action}: not a bindable action, ignoring");
-                continue;
-            };
-            if button.is_empty() {
-                // Written for an action whose button another action took —
-                // nothing to bind here (the empty state re-emerges from the
-                // other action's bind dropping the default).
-                continue;
-            }
-            if let Err(e) = self.padmap.bind(button, b) {
-                log::warn!("[gamepad] {action}: {e} — ignorado");
+        for (section, binds, map) in [
+            ("gamepad", &raw.gamepad, &mut self.padmap),
+            ("gamepad2", &raw.gamepad2, &mut self.padmap2),
+        ] {
+            for (action, button) in binds {
+                let Ok(b) = action.parse::<PadButton>() else {
+                    log::warn!("[{section}] {action}: not a bindable action, ignoring");
+                    continue;
+                };
+                // Vazio: um cfg antigo gravou assim a ação que ficou sem
+                // botão. Ela segue com o de fábrica.
+                if button.is_empty() {
+                    continue;
+                }
+                if let Err(e) = map.bind(button, b) {
+                    log::warn!("[{section}] {action}: {e} — ignorado");
+                }
             }
         }
         Ok(())
@@ -286,22 +362,32 @@ impl Config {
     /// Serialize the live config back to the `polystnx.cfg` text format.
     pub fn to_toml(&self) -> String {
         let mut s = String::from(
-            "# PolystnX configuration.\n\
+            "# PolyStnX configuration.\n\
              # Edited by the in-app settings screen (O on the shelf) — hand edits\n\
              # survive a save, but comments outside a value don't.\n\
              # fullscreen: start in fullscreen.\n\
              # check_updates_on_start: look for a newer release/PCSX Rearmed core at launch.\n\
-             # RetroAchievements: ra_user/ra_token from retroachievements.org\n\
-             # (Settings -> Web API); empty = the whole feature stays off.\n\
-             # ra_hardcore: no cheats/savestates while earning achievements.\n\
              # card_slot1/card_slot2: LEGADO (sem efeito) — os slots do\n\
              # console nascem vazios em todo jogo; inserir card é manual,\n\
              # pelo modal de MC no painel.\n\
              # [keyboard]: action = \"SDL key name\" (e.g. \"Left Shift\", \"F2\", \"]\").\n\
              # [gamepad]: action = \"SDL gamepad button name\" (e.g. \"south\",\n\
-             # \"dpup\", \"leftshoulder\") — which pad button drives each action.\n\n",
+             # \"dpup\", \"leftshoulder\", \"lefttrigger\") — which pad button drives\n\
+             # each action; [gamepad2] is the second controller.\n\n",
         );
+        s.push_str(&format!(
+            "# lang: a língua dos textos (pt ou en).\nlang = {:?}\n",
+            self.lang.as_str()
+        ));
         s.push_str(&format!("fullscreen = {}\n", self.fullscreen));
+        s.push_str(&format!(
+            "# shelf_theme: o móvel da estante (wood, metal, hifi, memphis, arcade ou ps1).\nshelf_theme = {:?}\n",
+            self.shelf_theme.as_str()
+        ));
+        s.push_str(&format!(
+            "# night_pick: o botão que sugere um jogo, na estante.\nnight_pick = {}\n",
+            self.night_pick
+        ));
         s.push_str(&format!(
             "check_updates_on_start = {}\n",
             self.check_updates_on_start
@@ -327,26 +413,25 @@ impl Config {
             "# TV: volume 0..16 e imagem [brilho, contraste, cor, nitidez] 0..100 (50 = neutro).\ntv_volume = {}\ntv_picture = {:?}\n\n",
             self.tv_volume, self.tv_picture
         ));
+        s.push_str(&format!(
+            "# tv_speaker: som pelo alto-falante da TV (mono). flyback_whine: o apito de 15 kHz.\n# burn_in: imagem parada por horas marca o tubo.\ntv_speaker = {}\nflyback_whine = {}\nburn_in = {}\n\n",
+            self.tv_speaker, self.flyback_whine, self.burn_in
+        ));
         if let Some(b) = &self.bios_default {
             s.push_str(&format!(
                 "# bios_default: a BIOS ativa (os arquivos ficam em bios/).\nbios_default = \"{}\"\n\n",
                 b
             ));
         }
-        s.push_str("# RetroAchievements\n");
-        s.push_str(&format!("ra_user = {:?}\n", self.ra_user));
-        s.push_str(&format!("ra_token = {:?}\n", self.ra_token));
-        s.push_str(&format!("ra_hardcore = {}\n\n", self.ra_hardcore));
-        if let Some(connect) = &self.ra_connect {
-            s.push_str(&format!("ra_connect = {connect:?}\n\n"));
-        }
         s.push_str("[keyboard]\n");
         for (action, key) in self.keymap.describe() {
             s.push_str(&format!("{action} = {key:?}\n"));
         }
-        s.push_str("\n[gamepad]\n");
-        for (action, button) in self.padmap.describe() {
-            s.push_str(&format!("{action} = {button:?}\n"));
+        for (section, map) in [("gamepad", &self.padmap), ("gamepad2", &self.padmap2)] {
+            s.push_str(&format!("\n[{section}]\n"));
+            for (action, button) in map.describe() {
+                s.push_str(&format!("{action} = {button:?}\n"));
+            }
         }
         s
     }
@@ -366,10 +451,9 @@ impl Config {
     }
 }
 
-/// Grava o config com permissão 0600 no Unix — ele carrega os tokens do
-/// RetroAchievements — e de forma atômica (tmp + rename): um travamento no
+/// Grava o config com permissão 0600 no Unix — só o dono lê — e de forma atômica (tmp + rename): um travamento no
 /// meio não deixa o cfg pela metade.
-/// O cfg guarda o token do RA: legível por outros usuários (0644 de um
+/// Um cfg antigo pode guardar o token do RA: legível por outros usuários (0644 de um
 /// editor de texto, ou de uma migração por rename, que preserva o modo),
 /// volta para 0600 já na leitura — não só na próxima gravação.
 fn tighten_permissions(path: &std::path::Path) {
@@ -388,7 +472,7 @@ fn tighten_permissions(path: &std::path::Path) {
 
 /// O TOML do cfg, com um erro que diz só ONDE quebrou (linha/coluna e a
 /// mensagem do parser) — o `Display` do `toml` cita o trecho do arquivo, e
-/// a linha quebrada pode ser a do `ra_token`, que iria parar no log.
+/// a linha quebrada pode ser a do `ra_token` de um cfg antigo, que iria parar no log.
 fn parse_raw(text: &str, path: &std::path::Path) -> Result<Raw> {
     toml::from_str::<Raw>(text).map_err(|e| {
         let (line, col) = e
@@ -420,11 +504,14 @@ pub(crate) fn write_config_private(path: &std::path::Path, contents: &str) -> st
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn defaults() -> Config {
+    pub(crate) fn defaults() -> Config {
         Config {
+            lang: Lang::default(),
+            shelf_theme: ShelfTheme::default(),
+            night_pick: false,
             fullscreen: false,
             check_updates_on_start: true,
             mute_game: false,
@@ -432,15 +519,15 @@ mod tests {
             av_composto: true,
             tv_volume: 16,
             tv_picture: [50; 4],
+            tv_speaker: false,
+            flyback_whine: false,
+            burn_in: false,
             card_slot1: None,
             card_slot2: None,
             bios_default: None,
-            ra_user: String::new(),
-            ra_token: String::new(),
-            ra_hardcore: true,
-            ra_connect: None,
             keymap: KeyMap::defaults(),
             padmap: PadMap::defaults(),
+            padmap2: PadMap::defaults(),
             source: None,
         }
     }
@@ -470,6 +557,48 @@ mod tests {
         let mut round = defaults();
         round.apply(raw).unwrap();
         assert_eq!(round.tv_picture, cfg.tv_picture);
+    }
+
+    #[test]
+    fn the_sixteen_options_round_trip() {
+        let mut cfg = defaults();
+        assert_eq!(cfg.lang, Lang::Pt, "quem já usa o app segue em português");
+        assert!(!cfg.night_pick && !cfg.tv_speaker && !cfg.flyback_whine && !cfg.burn_in);
+        cfg.lang = Lang::En;
+        (cfg.night_pick, cfg.tv_speaker) = (true, true);
+        (cfg.flyback_whine, cfg.burn_in) = (true, true);
+        cfg.padmap2.bind("lefttrigger", PadButton::R).unwrap();
+        let mut round = defaults();
+        round
+            .apply(toml::from_str(&cfg.to_toml()).unwrap())
+            .unwrap();
+        assert_eq!(round.lang, Lang::En);
+        assert!(round.night_pick && round.tv_speaker && round.flyback_whine && round.burn_in);
+        assert_eq!(round.padmap2.describe(), cfg.padmap2.describe());
+        assert_eq!(round.padmap.describe(), defaults().padmap.describe());
+        round
+            .apply(toml::from_str("lang = \"fr\"").unwrap())
+            .unwrap();
+        assert_eq!(round.lang, Lang::En);
+    }
+
+    #[test]
+    fn shelf_theme_round_trips_and_rejects_junk() {
+        let mut cfg = defaults();
+        let mut theme = cfg.shelf_theme;
+        for _ in 0..6 {
+            theme = theme.cycle();
+            cfg.shelf_theme = theme;
+            let mut round = defaults();
+            round
+                .apply(toml::from_str(&cfg.to_toml()).unwrap())
+                .unwrap();
+            assert_eq!(round.shelf_theme, theme);
+        }
+        assert_eq!(theme, ShelfTheme::Ps1, "seis temas, em círculo");
+        cfg.apply(toml::from_str("shelf_theme = \"vidro\"").unwrap())
+            .unwrap();
+        assert_eq!(cfg.shelf_theme, ShelfTheme::Ps1);
     }
 
     #[test]
@@ -519,19 +648,16 @@ mod tests {
     }
 
     #[test]
-    fn ra_fields_round_trip_and_default_off() {
+    fn old_ra_keys_are_ignored_and_dropped() {
+        let raw: Raw = toml::from_str(
+            "fullscreen = true\nra_user = \"x\"\nra_token = \"y\"\nra_hardcore = false\n\
+             ra_connect = \"z\"\n",
+        )
+        .expect("um cfg antigo ainda abre");
         let mut cfg = defaults();
-        assert!(cfg.ra_user.is_empty() && cfg.ra_token.is_empty());
-        assert!(cfg.ra_hardcore);
-        cfg.ra_user = "player1".into();
-        cfg.ra_token = "abc123".into();
-        cfg.ra_hardcore = false;
-        let raw: Raw = toml::from_str(&cfg.to_toml()).unwrap();
-        let mut round = defaults();
-        round.apply(raw).unwrap();
-        assert_eq!(round.ra_user, "player1");
-        assert_eq!(round.ra_token, "abc123");
-        assert!(!round.ra_hardcore);
+        cfg.apply(raw).unwrap();
+        assert!(cfg.fullscreen);
+        assert!(!cfg.to_toml().contains("ra_"));
     }
 
     #[test]
@@ -555,10 +681,12 @@ mod tests {
         let raw: Raw = toml::from_str("[gamepad]\nb = \"dpup\"").unwrap();
         cfg.apply(raw).unwrap();
         let d = cfg.padmap.describe();
-        // B now lives on dpup; Up lost its button to it (one action per
-        // button, one button per action — same rule as the keyboard side).
+        // O B foi para o dpup, e o Cima herdou o botão que era do B.
         assert!(d.contains(&("b".to_string(), "dpup".to_string())));
-        assert!(d.contains(&("up".to_string(), String::new())));
+        assert!(
+            d.contains(&("up".to_string(), "south".to_string()))
+                || d.contains(&("up".to_string(), "a".to_string()))
+        );
         // And the text form survives a save/load round trip.
         let raw: Raw = toml::from_str(&cfg.to_toml()).unwrap();
         let mut round = defaults();
@@ -584,9 +712,9 @@ mod tests {
         let msg = format!("{e:#}");
         assert!(!msg.contains("segredo123"), "{msg}");
         assert!(msg.contains("linha 2"), "{msg}");
-        // Token sem aspas, só números: erro de tipo — o valor não aparece.
+        // Valor de tipo errado: o erro não repete o valor.
         let e = parse_raw(
-            "ra_token = 98765432\n",
+            "bios_default = 98765432\n",
             std::path::Path::new("polystnx.cfg"),
         )
         .err()

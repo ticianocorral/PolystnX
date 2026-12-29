@@ -12,7 +12,7 @@ use std::time::Instant;
 fn main() -> anyhow::Result<()> {
     let plat = Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     cab.set_panel(None, None, "Teste", &[]);
     cab.set_powered(false);

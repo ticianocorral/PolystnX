@@ -17,6 +17,7 @@
 //! longer a modal — the startup check's result lights a green dot in the
 //! chin, next to the app's and the core's version lines.
 
+use polystnx_platform::tr;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -25,16 +26,16 @@ use std::sync::mpsc;
 
 use anyhow::Result;
 use polystnx_platform::{
-    Cabinet, MenuMode, MenuNav, PadFocus, PanelButton, Platform, Screen, TvControl, UpdateArrow,
+    kit, Cabinet, MenuMode, MenuNav, PadFocus, PanelButton, Platform, Rect, Screen, TvControl, Ui,
+    UpdateArrow, WindowButton,
 };
 
 use crate::core_update::{self, CoreUpdateMsg};
 use crate::update_check::UpdateNotice;
 
-const SETUP_BG: (u8, u8, u8) = (18, 18, 20);
-const SETUP_TEXT: (u8, u8, u8) = (232, 232, 232);
-const SETUP_DIM: (u8, u8, u8) = (150, 150, 158);
-const SETUP_GREEN: (u8, u8, u8) = (60, 230, 70);
+const SETUP_BG: kit::Rgb = kit::hex(0x15120f);
+/// O verde do que já está pronto.
+const DONE: kit::Rgb = kit::hex(0x6fe08a);
 
 /// The screen's resting static level — startup and "Esc on the shelf" have no
 /// prior game to inherit a level from, so they use this (same dim hiss the
@@ -56,13 +57,8 @@ pub enum IdleExit {
     OpenDev,
 }
 
-/// One clickable region of the setup screen, in output coordinates —
-/// `(x, y, w, h)` in the same space `Cabinet::window_to_output` maps clicks
-/// into, so `hit_setup_button` and the draw closure stay in sync by both
-/// coming from `setup_rects`.
-type RectT = (i32, i32, u32, u32);
-
-/// What the player can click on the setup screen.
+/// Os botões da tela de primeira abertura, na ordem do foco do controle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupButton {
     Core,
     Dat,
@@ -70,50 +66,32 @@ enum SetupButton {
     Continue,
 }
 
-/// Button/status geometry for the setup screen, derived from the output
-/// size — the single source both `draw_setup` and `hit_setup_button` use.
-fn setup_rects(w: u32, h: u32) -> (RectT, RectT, RectT, RectT) {
-    let bw = 640.min(w.saturating_sub(160)).max(280);
-    let bh = 64u32.min((h / 14).max(44));
-    let x = (w as i32 - bw as i32) / 2;
-    // Tela apertada (Steam Deck, buffer 685x525): o grupo de TRÊS botões +
-    // continuar cabe justo — agrupa do topo (22%) com gap 28; telas altas
-    // mantêm o espaçamento largo (44).
-    let gap = if h >= 700 { 40 } else { 34 };
-    let core_y = h as i32 * 24 / 100;
-    let dat_y = core_y + bh as i32 + gap;
-    let bios_y = dat_y + bh as i32 + gap;
-    let cw = 280u32;
-    let ch = 56u32;
-    let cont = (
-        (w as i32 - cw as i32) / 2,
-        h as i32 - ch as i32 - 60,
-        cw,
-        ch,
-    );
-    (
-        (x, core_y, bw, bh),
-        (x, dat_y, bw, bh),
-        (x, bios_y, bw, bh),
-        cont,
-    )
+const SETUP_ORDER: [SetupButton; 4] = [
+    SetupButton::Core,
+    SetupButton::Dat,
+    SetupButton::Bios,
+    SetupButton::Continue,
+];
+
+/// As linhas de download e o "continuar", nas medidas do vidro (846 de
+/// largura) — a mesma conta para desenhar e para o clique.
+fn setup_box(b: SetupButton) -> kit::Box4 {
+    match b {
+        SetupButton::Core => (133.0, 190.0, 580.0, 70.0),
+        SetupButton::Dat => (133.0, 270.0, 580.0, 70.0),
+        SetupButton::Bios => (133.0, 350.0, 580.0, 70.0),
+        SetupButton::Continue => (293.0, 448.0, 260.0, 50.0),
+    }
 }
 
-fn hit_setup_button(w: u32, h: u32, x: i32, y: i32) -> Option<SetupButton> {
-    let (core, dat, bios, cont) = setup_rects(w, h);
-    let inside =
-        |r: &RectT| x >= r.0 && y >= r.1 && (x - r.0) < r.2 as i32 && (y - r.1) < r.3 as i32;
-    if inside(&core) {
-        Some(SetupButton::Core)
-    } else if inside(&dat) {
-        Some(SetupButton::Dat)
-    } else if inside(&bios) {
-        Some(SetupButton::Bios)
-    } else if inside(&cont) {
-        Some(SetupButton::Continue)
-    } else {
-        None
-    }
+/// `x`, `y` nos pontos do vidro, que tem `w` de largura.
+fn hit_setup_button(w: u32, x: i32, y: i32) -> Option<SetupButton> {
+    let k = kit::GLASS_W / w.max(1) as f32;
+    let (x, y) = (x as f32 * k, y as f32 * k);
+    SETUP_ORDER.into_iter().find(|b| {
+        let (bx, by, bw, bh) = setup_box(*b);
+        x >= bx && y >= by && x < bx + bw && y < by + bh
+    })
 }
 
 /// Download state for one setup button — `label` carries the live progress
@@ -148,9 +126,15 @@ impl Download {
                 self.rx = Some(rx);
                 self.done = false;
                 self.failed = false;
-                self.label = "baixando...".to_string();
+                self.label = tr!("downloading...", "baixando...").to_string();
             }
-            None => self.label = "sem build automática - use configurações".to_string(),
+            None => {
+                self.label = tr!(
+                    "no build for this system",
+                    "sem versão pronta para este sistema"
+                )
+                .to_string()
+            }
         }
     }
 
@@ -162,18 +146,27 @@ impl Download {
             Ok(CoreUpdateMsg::Progress { downloaded, total }) => {
                 let mb = downloaded as f64 / 1_048_576.0;
                 self.label = match total {
-                    Some(t) => format!("baixando... {mb:.1}/{:.1} MB", t as f64 / 1_048_576.0),
-                    None => format!("baixando... {mb:.1} MB"),
+                    Some(t) => tr!(
+                        format!("downloading... {mb:.1}/{:.1} MB", t as f64 / 1_048_576.0),
+                        format!("baixando... {mb:.1}/{:.1} MB", t as f64 / 1_048_576.0)
+                    ),
+                    None => tr!(
+                        format!("downloading... {mb:.1} MB"),
+                        format!("baixando... {mb:.1} MB")
+                    ),
                 };
             }
             Ok(CoreUpdateMsg::Done) => {
                 self.done = true;
                 self.rx = None;
                 self.failed = false;
-                self.label = "instalado".to_string();
+                self.label = tr!("installed", "instalado").to_string();
             }
             Ok(CoreUpdateMsg::Failed(e)) => {
-                self.label = format!("falha ao atualizar o núcleo: {e}");
+                self.label = tr!(
+                    format!("could not update the core: {e}"),
+                    format!("falha ao atualizar o núcleo: {e}")
+                );
                 self.rx = None;
                 self.failed = true;
             }
@@ -205,11 +198,7 @@ struct ConsoleManual {
     requested: std::collections::HashSet<usize>,
     rx: Receiver<crate::manual::ManualEv>,
     tx: mpsc::Sender<usize>,
-    rects: (
-        crate::shelf::ViewBtn,
-        crate::shelf::ViewBtn,
-        crate::shelf::ViewBtn,
-    ),
+    rects: crate::shelf::ManualRects,
 }
 
 impl ConsoleManual {
@@ -268,7 +257,11 @@ impl ConsoleManual {
             requested: std::collections::HashSet::new(),
             rx,
             tx,
-            rects: ((0, 0, 1, 1), (0, 0, 1, 1), (0, 0, 1, 1)),
+            rects: (
+                Rect::new(0, 0, 1, 1),
+                Rect::new(0, 0, 1, 1),
+                Rect::new(0, 0, 1, 1),
+            ),
         })
     }
 
@@ -416,7 +409,6 @@ pub fn run(
     // panel keeps showing its stale logo/commands instead of the "Inserir
     // cartucho" button, and there'd be nothing to click.
     cab.clear_panel();
-    cab.set_close_button(true);
     crate::console_art::load_brand_images(cab);
     // The idle screen is where this app spends most of its life — pace it
     // (it used to spin unthrottled, redrawing 60fps+ of static forever).
@@ -429,23 +421,31 @@ pub fn run(
     // the plain idle panel takes over (with the old core prompt if the
     // core is still missing).
     let mut setup = core_missing_at_start(core_installed, dat_installed, bios_installed);
-    let mut core = Download::idle("baixar núcleo PCSX Rearmed");
+    let mut core = Download::idle("");
     if core_installed {
         core.done = true;
-        core.label = "instalado".to_string();
+        core.label = tr!("installed", "instalado").to_string();
     }
-    let mut dat = Download::idle("baixar nointro.dat");
+    let mut dat = Download::idle("");
     // A BIOS: o label do botão na tela de setup ("instalada" quando o
     // any_installed acha uma .bin utilizável em bios/).
     let mut bios_installed = bios_installed;
     let mut bios_label = if bios_installed {
-        "instalada".to_string()
+        tr!("installed", "instalada").to_string()
     } else {
-        "colocar a BIOS (atualizar)".to_string()
+        tr!("not found", "não encontrada").to_string()
+    };
+    // Por onde o controle começa: o primeiro que ainda falta.
+    let mut setup_focus = if !core_installed {
+        SetupButton::Core
+    } else if !dat_installed {
+        SetupButton::Dat
+    } else {
+        SetupButton::Bios
     };
     if dat_installed {
         dat.done = true;
-        dat.label = "instalado".to_string();
+        dat.label = tr!("installed", "instalado").to_string();
     }
     let mut core_missing = !core_installed;
     // Feedback do download do núcleo na seta verde (plan revision: "cliquei
@@ -468,7 +468,7 @@ pub fn run(
     let mut update_progress_rx: Option<Receiver<u32>> = None;
     let mut update_pct: Option<u32> = None;
     let mut update_status = String::new();
-    let mut update_rects: (UpdateBtn, UpdateBtn) = ((0, 0, 1, 1), (0, 0, 1, 1));
+    let mut update_rects = (Rect::new(0, 0, 1, 1), Rect::new(0, 0, 1, 1));
 
     loop {
         let core_was_done = core.done;
@@ -513,7 +513,10 @@ pub fn run(
             match rx.try_recv() {
                 Ok(pct) => {
                     update_pct = Some(pct);
-                    update_status = format!("baixando... {pct}%");
+                    update_status = tr!(
+                        format!("downloading... {pct}%"),
+                        format!("baixando... {pct}%")
+                    );
                     update_progress_rx = Some(rx);
                     break;
                 }
@@ -527,12 +530,15 @@ pub fn run(
         if let Some(rx) = &update_rx {
             match rx.try_recv() {
                 Ok(Ok(file)) => {
-                    update_status = format!("{file} baixado — será atualizado ao reiniciar o app");
+                    update_status = tr!(
+                        format!("{file} downloaded: it installs when you restart the app"),
+                        format!("{file} baixado — será atualizado ao reiniciar o app")
+                    );
                     update_pct = None;
                     update_rx = None;
                 }
                 Ok(Err(e)) => {
-                    update_status = format!("falhou: {e}");
+                    update_status = tr!(format!("failed: {e}"), format!("falhou: {e}"));
                     update_rx = None;
                 }
                 Err(TryRecvError::Disconnected) => update_rx = None,
@@ -559,129 +565,76 @@ pub fn run(
             if frames_log.is_multiple_of(120) {
                 log::info!("setup ativo (frames {frames_log})");
             }
-            // O MESMO (w, h) do draw_setup: o buffer do paint_shelf
-            // (canvas − painel − bezel), não o screen_size (canvas cheio).
-            // Em ultrawide a diferença era ~230px e o "continuar" morria.
-            let (w, h) = cab.shelf_buffer_size();
             let mut dismiss = false;
+            let mut act: Option<SetupButton> = None;
             if let Some((x, y)) = m.click {
-                // The close/minimize pair lives in cabinet-canvas space; the
-                // setup buttons in the screen buffer's own space (the screen
-                // is inset by the bezel) — each with its own mapping.
                 let (ox, oy) = cab.window_to_output(x, y);
                 cab.try_tv_click(ox, oy);
-                if cab.hit_close_button(ox, oy) {
+                if cab.click_window_button(ox, oy) == Some(WindowButton::Close) {
                     return Ok(IdleExit::Quit);
                 }
-                if cab.hit_minimize_button(ox, oy) {
-                    cab.minimize();
-                    continue;
-                }
-                // O setup é desenhado no buffer 2D e compostp pelo CRT mesh
-                // (barril) — o botão VISÍVEL perto do fundo da TV está
-                // deslocado do buffer. O hit_screen_point DES-destorce o
-                // clique de volta ao buffer (o mesmo que os tiles da
-                // estante usam).
-                let Some((sx, sy)) = cab.hit_screen_point(ox, oy) else {
-                    continue;
-                };
-                log::info!("setup: clique em janela ({x},{y}) → buffer ({sx},{sy})");
-                match hit_setup_button(w, h, sx, sy) {
-                    Some(SetupButton::Core) if core.rx.is_none() && !core.done => {
-                        if let Some(url) = core_update::core_download_url() {
-                            let (tx, rx) = mpsc::channel();
-                            let dest = crate::dirs::core_dir();
-                            std::thread::spawn(move || {
-                                core_update::download_and_install(&url, &dest, &tx)
-                            });
-                            core.rx = Some(rx);
-                            core.failed = false;
-                        } else {
-                            core.label = "sem build automática - use configurações".to_string();
-                        }
-                    }
-                    Some(SetupButton::Dat) if dat.rx.is_none() && !dat.done => {
-                        let (tx, rx) = mpsc::channel();
-                        let dest = crate::dat_update::dat_path();
-                        std::thread::spawn(move || {
-                            crate::dat_update::download_and_install(&dest, &tx)
-                        });
-                        dat.rx = Some(rx);
-                    }
-                    // BIOS: "atualizar" re-varre a pasta bios/ (o usuário
-                    // pode ter soltado o SCPH*.BIN lá agora) — o continuar
-                    // só libera quando houver uma BIOS utilizável.
-                    Some(SetupButton::Bios) => {
-                        bios_installed = crate::bios::any_installed(&crate::dirs::bios_dir());
-                        bios_label = if bios_installed {
-                            "instalada".to_string()
-                        } else {
-                            "sem BIOS em bios/ (atualizar)".to_string()
-                        };
-                        if bios_installed {
-                            log::info!("setup: BIOS detectada — continuar liberado");
-                        }
-                    }
-                    Some(SetupButton::Continue) => {
-                        if bios_installed {
-                            log::info!("setup: continuar clicado — dismiss");
-                            dismiss = true;
-                        } else {
-                            log::info!("setup: continuar bloqueado sem BIOS");
-                            cab.push_osd(
-                                &[
-                                    "SEM A BIOS NÃO DÁ PARA CONTINUAR",
-                                    "COLOQUE O SCPH*.BIN EM bios/ E CLIQUE ATUALIZAR",
-                                ],
-                                None,
-                                Duration::from_secs(4),
-                            );
-                        }
-                    }
-                    _ => {}
+                // O hit_screen_point desfaz a curva do tubo antes do teste.
+                let (w, _) = cab.glass_size();
+                act = cab
+                    .hit_screen_point(ox, oy)
+                    .and_then(|(sx, sy)| hit_setup_button(w, sx, sy));
+                if let Some(b) = act {
+                    setup_focus = b;
                 }
             }
-            // Confirm (Enter/gamepad A) on the setup screen means
-            // "continuar" — Back still quits.
+            let at = SETUP_ORDER
+                .iter()
+                .position(|b| *b == setup_focus)
+                .unwrap_or(0);
             for nav in &m.nav {
                 match nav {
-                    MenuNav::Confirm => {
-                        if bios_installed {
-                            dismiss = true;
-                        } else {
-                            cab.push_osd(
-                                &["SEM A BIOS NÃO DÁ PARA CONTINUAR"],
-                                None,
-                                Duration::from_secs(3),
-                            );
-                        }
-                    }
+                    MenuNav::Up => setup_focus = SETUP_ORDER[at.saturating_sub(1)],
+                    MenuNav::Down => setup_focus = SETUP_ORDER[(at + 1).min(3)],
+                    MenuNav::Confirm => act = Some(setup_focus),
+                    MenuNav::Start => act = Some(SetupButton::Continue),
                     MenuNav::Back => return Ok(IdleExit::Quit),
                     _ => {}
                 }
             }
+            match act {
+                Some(SetupButton::Core) if core.rx.is_none() && !core.done => core.start_core(),
+                Some(SetupButton::Dat) if dat.rx.is_none() && !dat.done => {
+                    let (tx, rx) = mpsc::channel();
+                    let dest = crate::dat_update::dat_path();
+                    std::thread::spawn(move || crate::dat_update::download_and_install(&dest, &tx));
+                    dat.rx = Some(rx);
+                }
+                // BIOS: re-varre a pasta bios/ (o usuário pode ter soltado o
+                // SCPH*.BIN lá agora) — o continuar só libera com uma BIOS
+                // utilizável.
+                Some(SetupButton::Bios) => {
+                    bios_installed = crate::bios::any_installed(&crate::dirs::bios_dir());
+                    bios_label = if bios_installed {
+                        tr!("installed", "instalada").to_string()
+                    } else {
+                        tr!("not found", "não encontrada").to_string()
+                    };
+                }
+                Some(SetupButton::Continue) if bios_installed => dismiss = true,
+                Some(SetupButton::Continue) => cab.push_osd(
+                    &[
+                        tr!("NO BIOS", "FALTA A BIOS"),
+                        tr!("put SCPH*.BIN in bios/", "coloque o SCPH*.BIN em bios/"),
+                    ],
+                    Duration::from_secs(4),
+                ),
+                _ => {}
+            }
             if dismiss {
                 setup = false;
             } else {
-                let core_label = core.label.clone();
-                let dat_label = dat.label.clone();
-                let core_done = core.done;
-                let dat_done = dat.done;
-                let core_busy = core.rx.is_some();
-                let dat_busy = dat.rx.is_some();
-                let render = |d: &mut Screen| {
-                    draw_setup(
-                        d,
-                        &core_label,
-                        core_done,
-                        core_busy,
-                        &dat_label,
-                        dat_done,
-                        dat_busy,
-                        &bios_label,
-                        bios_installed,
-                    )
+                let view = SetupView {
+                    core: (&core.label, core.done, core.rx.is_some()),
+                    dat: (&dat.label, dat.done, dat.rx.is_some()),
+                    bios: (&bios_label, bios_installed),
+                    focus: plat.last_input_was_pad().then_some(setup_focus),
                 };
+                let render = |d: &mut Screen| draw_setup(d, &view);
                 cab.frame_idle_2d(SETUP_BG, render);
                 crate::runner::pace_ui(&mut next, frame, plat, cab);
                 continue;
@@ -689,12 +642,18 @@ pub fn run(
             // Just dismissed: the same click/Confirm that dismissed the
             // setup screen must not also land on the idle panel below —
             // give it a frame of its own.
-            cab.set_idle_core_prompt(core_missing.then_some("Baixar núcleo PCSX Rearmed"));
+            cab.set_idle_core_prompt(core_missing.then_some(tr!(
+                "Download the PCSX Rearmed core",
+                "Baixar núcleo PCSX Rearmed"
+            )));
             crate::runner::pace_ui(&mut next, frame, plat, cab);
             continue;
         }
 
-        cab.set_idle_core_prompt(core_missing.then_some("Baixar núcleo PCSX Rearmed"));
+        cab.set_idle_core_prompt(core_missing.then_some(tr!(
+            "Download the PCSX Rearmed core",
+            "Baixar núcleo PCSX Rearmed"
+        )));
 
         // Manual do console aberto: dono do tubo (‹/› viram página,
         // voltar/Back fecha) — com a TV ligada ou não, como as
@@ -711,7 +670,7 @@ pub fn run(
             }
             if let Some((x, y)) = m.click {
                 let (ox, oy) = cab.window_to_output(x, y);
-                if cab.hit_close_button(ox, oy) {
+                if cab.click_window_button(ox, oy) == Some(WindowButton::Close) {
                     return Ok(IdleExit::Quit);
                 }
                 if cab.hit_panel_button(ox, oy) == Some(PanelButton::ConsoleManual) {
@@ -719,11 +678,11 @@ pub fn run(
                 }
                 if let Some((sx, sy)) = cab.hit_screen_point(ox, oy) {
                     let (prev, next, voltar) = man.rects;
-                    if in_update_rect(sx, sy, prev) {
+                    if prev.contains_point((sx, sy)) {
                         man.prev();
-                    } else if in_update_rect(sx, sy, next) {
+                    } else if next.contains_point((sx, sy)) {
                         man.next();
-                    } else if in_update_rect(sx, sy, voltar) {
+                    } else if voltar.contains_point((sx, sy)) {
                         close = true;
                     }
                 }
@@ -751,49 +710,55 @@ pub fn run(
                 let u = update_view.as_ref().expect("checado acima");
                 (u.tag.clone(), u.changelog.clone(), u.asset_url.clone())
             };
+            let mut start = false;
             for nav in &m.nav {
-                if matches!(nav, MenuNav::Back) && update_rx.is_none() {
-                    update_view = None;
+                match nav {
+                    MenuNav::Back if update_rx.is_none() => update_view = None,
+                    MenuNav::Confirm => start = true,
+                    _ => {}
                 }
             }
             if let Some((x, y)) = m.click {
                 let (ox, oy) = cab.window_to_output(x, y);
                 cab.try_tv_click(ox, oy);
-                if cab.hit_close_button(ox, oy) {
+                if cab.click_window_button(ox, oy) == Some(WindowButton::Close) {
                     return Ok(IdleExit::Quit);
                 }
                 if let Some((sx, sy)) = cab.hit_screen_point(ox, oy) {
                     let (btn, voltar) = update_rects;
-                    if in_update_rect(sx, sy, voltar) {
+                    if voltar.contains_point((sx, sy)) {
                         update_view = None;
-                    } else if in_update_rect(sx, sy, btn)
-                        && update_rx.is_none()
-                        && asset_url.is_some()
-                    {
-                        // "Atualizar": baixa o asset da plataforma para o
-                        // diretório de updates — o arranque seguinte aplica
-                        // (plan revision: "avisar que sera atualizado ao
-                        // reiniciar").
-                        let (tx, rx) = mpsc::channel();
-                        let (ptx, prx) = mpsc::channel();
-                        let asset = asset_url.expect("checado acima");
-                        let dest = crate::dirs::update_dir();
-                        std::thread::spawn(move || {
-                            let result = crate::update_check::download_asset(&asset, &dest, &ptx)
-                                .map(|p| {
-                                    p.file_name()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                        .into_owned()
-                                });
-                            let _ = tx.send(result);
-                        });
-                        update_rx = Some(rx);
-                        update_progress_rx = Some(prx);
-                        update_pct = None;
-                        update_status = "baixando...".to_string();
+                    } else if btn.contains_point((sx, sy)) {
+                        start = true;
                     }
                 }
+            }
+            // Já baixado: nada a repetir até reiniciar.
+            let pending =
+                update_rx.is_none() && !update_status.contains(tr!("downloaded", "baixado"));
+            if let Some(asset) = asset_url.filter(|_| start && pending && update_view.is_some()) {
+                // "Atualizar": baixa o asset da plataforma para o
+                // diretório de updates — o arranque seguinte aplica
+                // (plan revision: "avisar que sera atualizado ao
+                // reiniciar").
+                let (tx, rx) = mpsc::channel();
+                let (ptx, prx) = mpsc::channel();
+
+                let dest = crate::dirs::update_dir();
+                std::thread::spawn(move || {
+                    let result =
+                        crate::update_check::download_asset(&asset, &dest, &ptx).map(|p| {
+                            p.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        });
+                    let _ = tx.send(result);
+                });
+                update_rx = Some(rx);
+                update_progress_rx = Some(prx);
+                update_pct = None;
+                update_status = tr!("downloading...", "baixando...").to_string();
             }
             let busy = update_rx.is_some();
             let status = update_status.clone();
@@ -808,12 +773,8 @@ pub fn run(
         if let Some((x, y)) = m.click {
             let (ox, oy) = cab.window_to_output(x, y);
             cab.try_tv_click(ox, oy);
-            if cab.hit_close_button(ox, oy) {
+            if cab.click_window_button(ox, oy) == Some(WindowButton::Close) {
                 return Ok(IdleExit::Quit);
-            }
-            if cab.hit_minimize_button(ox, oy) {
-                cab.minimize();
-                continue;
             }
             // Setas verdes do nameplate (plan revision): app abre a tela
             // de changelog; core baixa e instala na hora.
@@ -846,7 +807,7 @@ pub fn run(
             }
         }
         // O controle na tela inicial: d-pad passeia pelos botões do painel,
-        // pelas setas de update e pelos botões da TV (anel lavanda); A ativa
+        // pelas setas de update e pelos botões da TV (anel azul); A ativa
         // o foco; B sai.
         let items = idle_items(&cab.panel_button_list(), app_update.is_some(), core_stale);
         let mut focus = resolve_focus(&items, idle_focus);
@@ -889,6 +850,8 @@ pub fn run(
                     }
                     _ => {}
                 },
+                // O atalho que o painel mostra ao lado de "Configurações".
+                MenuNav::Start if !core_missing => return Ok(IdleExit::OpenSettings),
                 MenuNav::Back => return Ok(IdleExit::Quit),
                 _ => {}
             }
@@ -906,8 +869,10 @@ pub fn run(
             if !legend_shown {
                 legend_shown = true;
                 cab.push_osd(
-                    &["D-pad escolhe   A confirma", "B sai"],
-                    None,
+                    &[
+                        tr!("D-pad chooses   A confirms", "D-pad escolhe   A confirma"),
+                        tr!("B quits", "B sai"),
+                    ],
                     Duration::from_secs(6),
                 );
             }
@@ -918,7 +883,7 @@ pub fn run(
         let core_status = if core.rx.is_some() || core.failed {
             Some(core.label.clone())
         } else if let Some(until) = core_ok_until {
-            (Instant::now() < until).then(|| "núcleo atualizado!".to_string())
+            (Instant::now() < until).then(|| tr!("Core updated.", "Núcleo atualizado.").to_string())
         } else {
             None
         };
@@ -928,109 +893,79 @@ pub fn run(
     }
 }
 
-/// `(x, y, w, h)` em coordenadas de tela — rect de botão da tela de update.
-type UpdateBtn = (i32, i32, u32, u32);
-
-const UPDATE_MARGIN: i32 = 40;
-
-fn in_update_rect(x: i32, y: i32, r: UpdateBtn) -> bool {
-    x >= r.0 && y >= r.1 && (x - r.0) < r.2 as i32 && (y - r.1) < r.3 as i32
-}
-
-/// A tela de update do app (plan revision: "quando for update do app
-/// mostrar o changelog e o botão de atualizar, e dai avisar que sera
-/// atualizado ao reiniciar") — título, changelog do release, status do
-/// download e os botões "atualizar"/"voltar". Devolve os rects.
+/// A tela de atualização do app: o que mudou, o andamento do download e os
+/// botões "Atualizar" e "Voltar". Devolve os dois, nessa ordem.
 fn draw_update_view(
     d: &mut Screen,
     tag: &str,
     changelog: &str,
     status: &str,
     busy: bool,
-    _pct: Option<u32>,
-) -> (UpdateBtn, UpdateBtn) {
-    let (w, h) = d.size();
-    let (w, h) = (w as i32, h as i32);
-    let x = UPDATE_MARGIN;
+    pct: Option<u32>,
+) -> (Rect, Rect) {
+    let mut p = d.pen(kit::GLASS_W);
+    let (x, w) = (70.0, 706.0);
+    p.caption(x, 44.0, tr!("Update", "Atualização"));
+    let title = Ui::new(27.0, kit::INK).bold();
+    p.text(x, 61.0, title, &format!("PolyStnX {tag}"));
 
-    d.text(
-        x,
-        UPDATE_MARGIN,
-        2,
-        SETUP_TEXT,
-        &format!("atualização {tag}"),
-    );
-    // Changelog em texto — o body vem em markdown do GitHub; as marcas
-    // (#, *, `) são ruído no fonte de pixel.
-    let clean: String = changelog
-        .replace('\r', "")
-        .chars()
-        .filter(|c| !matches!(c, '#' | '*' | '`'))
-        .collect();
-    let lines: Vec<&str> = clean.lines().take(24).collect();
-    let mut y = UPDATE_MARGIN + 60;
-    for line in &lines {
-        if y > h - 150 {
-            d.text(x, y, 1, SETUP_DIM, "...");
-            break;
+    // O texto vem em markdown do GitHub: títulos em negrito, itens com
+    // marcador e as outras marcas fora.
+    const LINE: f32 = 21.0;
+    const ROOM: usize = 17;
+    let body = Ui::new(14.0, kit::hex(0xd3cdc4));
+    let head = Ui::new(14.0, kit::INK).semi();
+    let mut lines: Vec<(Ui, f32, String)> = Vec::new();
+    for raw in changelog.lines() {
+        let raw = raw.trim();
+        let clean: String = raw.chars().filter(|c| !matches!(c, '*' | '`')).collect();
+        let (st, dx, text) = match raw.chars().next() {
+            None => continue,
+            Some('#') => (head, 0.0, clean.trim_start_matches('#').trim().to_string()),
+            Some('-' | '*') => {
+                let text = clean.trim_start_matches('-').trim();
+                (body, 14.0, format!("• {text}"))
+            }
+            _ => (body, 0.0, clean),
+        };
+        for (i, line) in p.wrap(st, &text, w - dx).into_iter().enumerate() {
+            let cont = if i > 0 && dx > 0.0 { 11.0 } else { 0.0 };
+            lines.push((st, dx + cont, line));
         }
-        d.text_wrapped(x, y, (w - UPDATE_MARGIN * 2) as u32, 1, SETUP_TEXT, line);
-        y += 22;
+    }
+    let more = lines.len() > ROOM;
+    lines.truncate(if more { ROOM - 1 } else { ROOM });
+    if more {
+        lines.push((body, 0.0, "…".to_string()));
+    }
+    for (i, (st, dx, line)) in lines.iter().enumerate() {
+        p.text(x + dx, 118.0 + i as f32 * LINE, *st, line);
     }
 
-    let btn = (w - UPDATE_MARGIN * 2 - 220, h - 96, 220u32, 44u32);
-    let voltar = (x, h - 96, 140u32, 44u32);
-    d.text(x, h - 130, 1, SETUP_DIM, status);
-    // O botão some (dim, sem hit) enquanto baixa e depois de baixado —
-    // o status ocupa o lugar.
-    let can_update = !busy && !status.contains("baixado");
-    let label = if can_update {
-        "atualizar"
+    let y = 526.0;
+    let back = p.soft((x, y, 150.0, 44.0), tr!("Back", "Voltar"), "B", !busy);
+    let done = status.contains(tr!("downloaded", "baixado"));
+    let main = (x + w - 210.0, y, 210.0, 44.0);
+    let btn = if busy {
+        p.soft(main, tr!("Downloading...", "Baixando..."), "", false)
+    } else if done {
+        p.soft(main, tr!("Done", "Pronto"), "", false)
     } else {
-        "atualizado"
+        p.accent(main, tr!("Update", "Atualizar"), "A")
     };
-    if can_update {
-        d.outline(
-            btn.0,
-            btn.1,
-            btn.2,
-            btn.3,
-            2,
-            (SETUP_GREEN.0, SETUP_GREEN.1, SETUP_GREEN.2, 255),
-        );
-        d.text(
-            btn.0 + (btn.2 as i32 - label.chars().count() as i32 * 18) / 2,
-            btn.1 + 12,
-            2,
-            SETUP_GREEN,
-            label,
-        );
-    } else {
-        d.outline(btn.0, btn.1, btn.2, btn.3, 2, (90, 90, 96, 255));
-        d.text(
-            btn.0 + (btn.2 as i32 - label.chars().count() as i32 * 18) / 2,
-            btn.1 + 12,
-            2,
-            SETUP_DIM,
-            label,
+    let st = Ui::new(13.0, if done { DONE } else { kit::LABEL });
+    let shown = p.ellipsize(st, status, 306.0);
+    p.mid(x + 170.0, y + if busy { 14.0 } else { 22.0 }, st, &shown);
+    if busy {
+        let at = pct.unwrap_or(0) as f32 / 100.0;
+        p.rr((x + 170.0, y + 30.0, 306.0, 5.0), 2.5, kit::hex(0x3a3631));
+        p.rr(
+            (x + 170.0, y + 30.0, 306.0 * at.max(0.02), 5.0),
+            2.5,
+            kit::BLUE,
         );
     }
-    d.outline(
-        voltar.0,
-        voltar.1,
-        voltar.2,
-        voltar.3,
-        2,
-        (SETUP_TEXT.0, SETUP_TEXT.1, SETUP_TEXT.2, 255),
-    );
-    d.text(
-        voltar.0 + (voltar.2 as i32 - "voltar".chars().count() as i32 * 18) / 2,
-        voltar.1 + 12,
-        2,
-        SETUP_TEXT,
-        "voltar",
-    );
-    (btn, voltar)
+    (btn, back)
 }
 
 /// Whether the setup screen should come up — any of the three (plan
@@ -1039,113 +974,155 @@ fn core_missing_at_start(core_installed: bool, dat_installed: bool, bios_install
     !core_installed || !dat_installed || !bios_installed
 }
 
-/// The first-run setup screen, drawn inside the TV: a download button per
-/// missing file, each with its own live status line underneath, plus
-/// "continuar" to get to the regular console. Done buttons restyle to a
-/// green "instalado" instead of disappearing, so the layout never jumps.
-#[allow(clippy::too_many_arguments)]
-fn draw_setup(
-    d: &mut Screen,
-    core_label: &str,
-    core_done: bool,
-    core_busy: bool,
-    dat_label: &str,
-    dat_done: bool,
-    dat_busy: bool,
-    bios_label: &str,
-    bios_done: bool,
-) {
-    /// Same glyph metrics the platform font uses — `Screen::text` advances
-    /// `GLYPH_W * scale` per char, `GLYPH_H * scale` per line.
-    const CELL: i32 = 9;
-    let (w, h) = d.size();
-    let (w, h) = (w as i32, h as i32);
-    let (core_r, dat_r, bios_r, cont_r) = setup_rects(w as u32, h as u32);
-    let center_x = |s: &str, scale: u32| (w - s.chars().count() as i32 * CELL * scale as i32) / 2;
+/// O que a tela de primeira abertura mostra: de cada download, o andamento,
+/// se terminou e se está baixando.
+struct SetupView<'a> {
+    core: (&'a str, bool, bool),
+    dat: (&'a str, bool, bool),
+    bios: (&'a str, bool),
+    /// O botão em destaque para quem usa o controle.
+    focus: Option<SetupButton>,
+}
 
-    d.text(
-        center_x("bem-vindo ao polystnx", 3),
-        h * 12 / 100,
-        3,
-        SETUP_TEXT,
-        "bem-vindo ao polystnx",
+/// A tela de primeira abertura, dentro da TV: o que falta para jogar, cada
+/// item com o botão que resolve e, no lugar dele, "instalado" quando
+/// termina.
+fn draw_setup(d: &mut Screen, v: &SetupView) {
+    let mut p = d.pen(kit::GLASS_W);
+    let p = &mut p;
+    p.caption(133.0, 78.0, tr!("First time here", "Primeira vez por aqui"));
+    let title = Ui::new(30.0, kit::INK).bold();
+    p.text(
+        133.0,
+        96.0,
+        title,
+        tr!("Welcome to PolyStnX", "Bem-vindo ao PolyStnX"),
     );
-    d.text(
-        center_x("para jogar, faltam dois downloads e a bios", 1),
-        h * 12 / 100 + 74,
-        1,
-        SETUP_DIM,
-        "para jogar, faltam dois downloads e a bios",
+    let st = Ui::new(15.0, kit::LABEL);
+    p.text(
+        133.0,
+        141.0,
+        st,
+        tr!(
+            "To play you need two downloads and the console BIOS.",
+            "Para jogar faltam dois downloads e a BIOS do console."
+        ),
     );
 
-    fn draw_button(d: &mut Screen, r: &RectT, label: &str, color: (u8, u8, u8)) {
-        const CELL2: i32 = 18; // CELL * scale 2, for centering the label
-        let (cr, cg, cb) = color;
-        d.outline(r.0, r.1, r.2, r.3, 2, (cr, cg, cb, 255));
-        d.text(
-            r.0 + (r.2 as i32 - label.chars().count() as i32 * CELL2) / 2,
-            r.1 + (r.3 as i32 - 40) / 2,
-            2,
-            color,
-            label,
+    let (core, dat) = (v.core, v.dat);
+    let rows = [
+        (
+            SetupButton::Core,
+            tr!("PCSX Rearmed core", "Núcleo PCSX Rearmed"),
+            tr!("runs the games", "roda os jogos"),
+            core.0,
+            core.1,
+            if core.2 {
+                tr!("Downloading...", "Baixando...")
+            } else {
+                tr!("Download", "Baixar")
+            },
+            core.2,
+        ),
+        (
+            SetupButton::Dat,
+            tr!("No-Intro game list", "Lista de jogos No-Intro"),
+            tr!(
+                "optional: proper name, year and publisher",
+                "opcional: nome certo, ano e editora"
+            ),
+            dat.0,
+            dat.1,
+            if dat.2 {
+                tr!("Downloading...", "Baixando...")
+            } else {
+                tr!("Download", "Baixar")
+            },
+            dat.2,
+        ),
+        (
+            SetupButton::Bios,
+            tr!("Console BIOS", "BIOS do console"),
+            tr!(
+                "put SCPH*.BIN in the bios/ folder",
+                "coloque o SCPH*.BIN na pasta bios/"
+            ),
+            v.bios.0,
+            v.bios.1,
+            tr!("Look again", "Procurar de novo"),
+            false,
+        ),
+    ];
+    for (id, name, what, status, done, action, busy) in rows {
+        let b = setup_box(id);
+        if v.focus == Some(id) {
+            p.border(b, 12.0, 2.0, kit::BLUE, kit::hex(0x202733));
+        } else {
+            p.border(b, 12.0, 1.0, kit::TILE_EDGE, kit::TILE);
+        }
+        let mid = b.1 + b.3 / 2.0;
+        p.disc(
+            b.0 + 26.0,
+            mid,
+            5.0,
+            if done { DONE } else { kit::hex(0x57514a) },
         );
-    }
-    let (mut core_color, mut dat_color, mut bios_color) = (SETUP_TEXT, SETUP_TEXT, SETUP_TEXT);
-    if core_busy {
-        core_color = SETUP_DIM;
-    } else if core_done {
-        core_color = SETUP_GREEN;
-    }
-    if dat_busy {
-        dat_color = SETUP_DIM;
-    } else if dat_done {
-        dat_color = SETUP_GREEN;
-    }
-    if bios_done {
-        bios_color = SETUP_GREEN;
-    }
-    draw_button(d, &core_r, core_label, core_color);
-    draw_button(d, &dat_r, dat_label, dat_color);
-    draw_button(d, &bios_r, bios_label, bios_color);
-    // Os rótulos descritivos sob os botões só cabem em telas altas — em
-    // telas apertadas eles CAIAM SOBRE o botão seguinte (plan revision:
-    // "os botoes estao por cima do texto").
-    if h >= 750 {
-        d.text(
-            core_r.0 + 4,
-            core_r.1 + core_r.3 as i32 + 8,
-            1,
-            SETUP_DIM,
-            "necessário para rodar os jogos",
+        p.mid(
+            b.0 + 48.0,
+            mid - 11.0,
+            Ui::new(16.0, kit::TEXT).semi(),
+            name,
         );
-        d.text(
-            dat_r.0 + 4,
-            dat_r.1 + dat_r.3 as i32 + 8,
-            1,
-            SETUP_DIM,
-            "opcional: nomes canônicos, ano e editora dos jogos",
-        );
-        d.text(
-            bios_r.0 + 4,
-            bios_r.1 + bios_r.3 as i32 + 8,
-            1,
-            SETUP_DIM,
-            "necessária: a BIOS do console (SCPH*.BIN) em bios/",
-        );
+        // O andamento toma o lugar da explicação enquanto há algo a dizer.
+        let line = if done || status.is_empty() || id == SetupButton::Bios {
+            what
+        } else {
+            status
+        };
+        let st = Ui::new(13.0, kit::LABEL);
+        let line = p.ellipsize(st, line, 330.0);
+        p.mid(b.0 + 48.0, mid + 12.0, st, &line);
+        if done {
+            let st = Ui::new(14.0, DONE).semi();
+            p.right(b.0 + b.2 - 22.0, mid, st, tr!("installed", "instalado"));
+        } else {
+            let bw = 158.0;
+            p.soft(
+                (b.0 + b.2 - bw - 15.0, mid - 19.0, bw, 38.0),
+                action,
+                "",
+                !busy,
+            );
+        }
     }
 
-    // O continuar fica CINZA (desabilitado) sem BIOS — não há o que
-    // continuar sem ela (plan revision: "liberar continuar somente com a
-    // bios").
-    let cont_color = if bios_done { SETUP_TEXT } else { SETUP_DIM };
-    draw_button(d, &cont_r, "continuar", cont_color);
-    d.text(
-        center_x("enter também continua", 1),
-        cont_r.1 + cont_r.3 as i32 + 10,
-        1,
-        SETUP_DIM,
-        "enter também continua",
-    );
+    let b = setup_box(SetupButton::Continue);
+    if v.bios.1 {
+        p.accent(b, tr!("Continue", "Continuar"), "START");
+    } else {
+        p.soft(b, tr!("Continue", "Continuar"), "", false);
+        let st = Ui::new(13.0, kit::LABEL);
+        p.center(
+            kit::GLASS_W / 2.0,
+            b.1 + 70.0,
+            st,
+            tr!(
+                "unlocks once the BIOS is found",
+                "libera quando a BIOS for encontrada"
+            ),
+        );
+    }
+    if v.focus == Some(SetupButton::Continue) {
+        let r = (b.0 - 5.0, b.1 - 5.0, b.2 + 10.0, b.3 + 10.0);
+        let corners = vec![
+            (r.0, r.1),
+            (r.0 + r.2, r.1),
+            (r.0 + r.2, r.1 + r.3),
+            (r.0, r.1 + r.3),
+            (r.0, r.1),
+        ];
+        p.stroke(&[corners], 2.0, kit::BLUE_TEXT);
+    }
 }
 
 /// Headless preview of the idle screen (dev/testing) — same setup as `run`,
@@ -1162,31 +1139,13 @@ pub fn capture_preview(
 ) -> Result<()> {
     cab.clear_panel();
     if core_missing_at_start(core_installed, dat_installed, bios_installed) {
-        let render = |d: &mut Screen| {
-            draw_setup(
-                d,
-                if core_installed {
-                    "instalado"
-                } else {
-                    "baixar núcleo PCSX Rearmed"
-                },
-                core_installed,
-                false,
-                if dat_installed {
-                    "instalado"
-                } else {
-                    "baixar nointro.dat"
-                },
-                dat_installed,
-                false,
-                if bios_installed {
-                    "instalada"
-                } else {
-                    "colocar a BIOS (atualizar)"
-                },
-                bios_installed,
-            )
+        let view = SetupView {
+            core: ("", core_installed, false),
+            dat: ("", dat_installed, false),
+            bios: ("", bios_installed),
+            focus: None,
         };
+        let render = |d: &mut Screen| draw_setup(d, &view);
         cab.capture_idle_2d(SETUP_BG, render, path)
             .map_err(|e| anyhow::anyhow!(e.to_string()))
     } else {
@@ -1194,6 +1153,39 @@ pub fn capture_preview(
         cab.capture_static_bmp(static_level, path)
             .map_err(|e| anyhow::anyhow!(e.to_string()))
     }
+}
+
+/// O manual do console aberto na TV, na página `page` (dev/testing).
+pub fn capture_manual_preview(cab: &mut Cabinet, page: usize, path: &Path) -> Result<()> {
+    let mut man = ConsoleManual::open().ok_or_else(|| anyhow::anyhow!("manual não abriu"))?;
+    man.page = page;
+    let id = crate::shelf::manual_page_id(man.key, page);
+    let limit = Instant::now() + Duration::from_secs(30);
+    while !cab.has_image(id) && !man.failed && Instant::now() < limit {
+        man.poll(cab);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ready = cab.has_image(id);
+    let render = |d: &mut Screen| {
+        crate::shelf::draw_manual_view(d, man.key, page, man.pages, ready, man.failed);
+    };
+    cab.capture_idle_2d(SETUP_BG, render, path)
+        .map_err(|e| anyhow::anyhow!(e.to_string()))
+}
+
+/// A tela de atualização numa foto, sem rede (dev/testing).
+pub fn capture_update_preview(
+    cab: &mut Cabinet,
+    tag: &str,
+    changelog: &str,
+    path: &Path,
+) -> Result<()> {
+    cab.clear_panel();
+    let render = |d: &mut Screen| {
+        draw_update_view(d, tag, changelog, "", false, None);
+    };
+    cab.capture_idle_2d(SETUP_BG, render, path)
+        .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 
 #[cfg(test)]

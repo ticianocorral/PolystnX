@@ -6,6 +6,7 @@
 //! `system_dir` que o core recebe (assim a escolha vale sem tocar nos
 //! arquivos do usuário).
 
+use polystnx_platform::tr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -115,9 +116,9 @@ fn parse_rom_string(bytes: &[u8]) -> (String, String, String) {
     }
     if let Some(last) = text.chars().last() {
         region = match last {
-            'A' => "EUA".into(),
-            'E' => "Europa".into(),
-            'J' => "Japão".into(),
+            'A' => tr!("USA", "EUA").into(),
+            'E' => tr!("Europe", "Europa").into(),
+            'J' => tr!("Japan", "Japão").into(),
             _ => "?".into(),
         };
     }

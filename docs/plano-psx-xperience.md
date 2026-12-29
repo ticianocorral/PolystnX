@@ -38,7 +38,7 @@ não um novo app.
 | `xperience-ra` (rcheevos vendorizado) | **Adapta com risco real** | Hash de ROM vira hash de **disco CHD** via rhash — obrigatório, sem plano B de formato |
 | **Biblioteca de memory cards** | **Novo** | Cards `.mcr` compartilhados em `memcards/`, dois slots físicos na cena, troca só desligado |
 | `xperience-ntsc` (blargg snes_ntsc) | **Adia** | Não há psx_ntsc; começa sem filtro composto |
-| Estante, busca, recentes, playtime, notas com 15 capturas, save states em 10 slots, cheats com interruptor, manuais em PDF, sinal off, pausa | **Herda** | Zero a quase zero |
+| Estante, busca, playtime, notas com 15 capturas, save states em 10 slots, cheats com interruptor, manuais em PDF, sinal off, pausa | **Herda** | Zero a quase zero |
 | Download de core do buildbot, renomeação No-Intro, devmode com pacote | **Adapta** | Apontar para o SwanStation e para o DAT "Sony - PlayStation" |
 | Packaging (DMG/zip/AppImage com SDL3), CI de 3 runners, site | **Herda** | Renomear tudo |
 

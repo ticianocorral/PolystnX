@@ -7,7 +7,7 @@ use polystnx_app::shelf::draw_generic_cd;
 fn main() -> anyhow::Result<()> {
     let plat = polystnx_platform::Platform::new().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let mut cab = plat
-        .create_cabinet("PolystnX", 1280, 800, false)
+        .create_cabinet("PolyStnX", 1280, 800, false)
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let games = [
         ("Tekken 3 (USA)", Some("1998")),

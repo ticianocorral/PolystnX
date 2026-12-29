@@ -4,19 +4,22 @@
 mod audio;
 mod cabinet;
 mod input;
+mod padnav;
 pub mod sysinfo;
+pub mod tr;
 
 pub use audio::AudioOut;
 pub use cabinet::{
-    Cabinet, FrameRef, HltbBar, HltbBars, IgdbSection, ModalBackdrop, PadFocus, PanelButton,
-    PanelSection, Picture, PixelFormat, RaStatus, Screen, SettingsButton, SettingsPanelInfo,
-    ShelfButton, ShelfPanelInfo, TvControl, TvPower, UpdateArrow, BRAND, DEMO_BADGE_IMG,
-    RA_LOGO_IMG,
+    kit, ui_font::Ui, Cabinet, CardEntry, CardSaveRow, CardsView, FrameRef, HltbBars, IgdbSection,
+    ModalBackdrop, Osk, OskOutcome, PadFocus, PanelButton, PanelSection, Picture, PixelFormat,
+    Screen, SettingsButton, SettingsPanelInfo, ShelfButton, ShelfPanelInfo, TextField, TvControl,
+    TvPower, TvSound, TvSpeaker, UpdateArrow, WindowButton, BRAND,
 };
-pub use input::{Input, KeyMap, PadButton, PadMap, UiEvent, MAX_PORTS};
+pub use input::{Input, KeyMap, PadButton, PadInput, PadMap, UiEvent, MAX_PORTS};
 // The SDL gamepad button enum, for callers that hold a captured press
 // (`MenuInput::captured_pad`) — the app crate doesn't link SDL itself.
 pub use sdl3::gamepad::Button as GamepadBtn;
+pub use sdl3::rect::Rect;
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -170,6 +173,16 @@ pub enum MenuNav {
     Right,
     Confirm,
     Back,
+    /// START do controle.
+    Start,
+    /// Os botões de cima e da esquerda do controle (Y e X).
+    Y,
+    X,
+    /// SELECT do controle.
+    Select,
+    /// Os gatilhos L2 e R2, como botões.
+    TabPrev,
+    TabNext,
     PageUp,
     PageDown,
     Home,
@@ -216,6 +229,21 @@ enum KonamiFeed {
     Mismatch,
 }
 
+/// Um controle ligado, como a tela de controles o mostra.
+#[derive(Debug, Clone)]
+pub struct GamepadInfo {
+    pub family: PadFamily,
+}
+
+/// De quem é o controle: decide o nome impresso em cada botão.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadFamily {
+    Xbox,
+    PlayStation,
+    Nintendo,
+    Generic,
+}
+
 /// One frame's worth of menu input.
 #[derive(Default)]
 pub struct MenuInput {
@@ -233,7 +261,9 @@ pub struct MenuInput {
     /// Same capture mode, gamepad side: a gamepad button went down this
     /// frame — the settings screen binds whichever arrives first, key or
     /// pad button.
-    pub captured_pad: Option<GamepadBtn>,
+    pub captured_pad: Option<PadInput>,
+    /// A entrada do console (0 ou 1) do controle que apertou `captured_pad`.
+    pub captured_pad_port: Option<usize>,
     /// Set only in capture mode: Escape cancels the capture instead of being
     /// captured as the new binding.
     pub capture_cancelled: bool,
@@ -266,6 +296,9 @@ pub struct TextEntryInput {
     /// Cmd/Ctrl+C this frame — the caller copies the field's whole content
     /// (these drafts have no selection to honor).
     pub copy: bool,
+    /// Os botões do controle apertados neste quadro, para o [`Osk`]; START e
+    /// B já saem também como `commit` e `cancel`.
+    pub pad: Vec<MenuNav>,
     /// Return/Enter — commit the draft.
     pub commit: bool,
     /// Escape — discard the draft.
@@ -364,8 +397,8 @@ pub struct Platform {
     pub video_subsystem: sdl3::VideoSubsystem,
     pub audio_subsystem: sdl3::AudioSubsystem,
     event_pump: sdl3::EventPump,
-    /// O acorde Select+Start estava apertado no `poll` anterior.
-    chord_down: bool,
+    /// O acorde Select+Start, que abre o Menu do jogo.
+    chord: padnav::Chord,
     /// O último input foi de controle (botão), e não de teclado ou mouse: o
     /// anel de foco só aparece para quem está usando o controle.
     last_input_pad: bool,
@@ -398,16 +431,20 @@ pub struct Platform {
     devices_pending: bool,
     /// Rising-edge tracking for `poll_menu`'s gamepad buttons.
     menu_prev: [bool; MENU_PAD_MAP.len()],
+    /// O mesmo para os gatilhos L2 e R2.
+    trigger_prev: [bool; 2],
     /// A última posição conhecida do cursor (janela), para o hover da
     /// estante — estado contínuo, atualizado a cada `poll_menu`.
     menu_pointer: Option<(i32, i32)>,
     /// Testing hook headless: quando `Some`, sobrepõe a posição real do
     /// cursor que o `poll_menu` reporta (não há mouse de verdade lá).
     debug_pointer: Option<(i32, i32)>,
-    /// PS1-button layout of the gamepads — the pair table `sample_gamepads`
-    /// walks. Defaults to the factory layout; the settings screen swaps pairs
-    /// through `set_pad_map` (persisted by the app).
-    pad_map: PadMap,
+    /// O mapa de cada controle, pela entrada em que ele está (ver
+    /// [`Platform::set_pad_map`]).
+    pad_maps: [PadMap; MAX_PORTS],
+    /// Os gatilhos apertados agora: o SDL avisa a cada milímetro, e a captura
+    /// só quer o aperto.
+    triggers_down: Vec<(JoystickId, Axis)>,
     /// Whether `poll_menu` is currently watching for the Konami code — on
     /// only while the app's idle (home) screen runs, so the sequence never
     /// half-triggers (or swallows a pad Back/Confirm) anywhere else.
@@ -417,9 +454,34 @@ pub struct Platform {
     konami_step: usize,
     /// Cliques sintéticos agendados (testes de UI) pendentes de disparo.
     scheduled_clicks: Vec<(Instant, i32, i32)>,
+    scheduled_keys: Vec<(Instant, sdl3::keyboard::Keycode)>,
 }
 
-const MENU_PAD_MAP: [(PadBtn, MenuNav); 8] = [
+/// Quanto um gatilho (L2/R2) precisa descer para valer como apertado.
+const TRIGGER: i16 = 8192;
+
+fn pad_held(pad: &Gamepad, input: PadInput) -> bool {
+    match input {
+        PadInput::Button(b) => pad.button(b),
+        PadInput::LeftTrigger => pad.axis(Axis::TriggerLeft) >= TRIGGER,
+        PadInput::RightTrigger => pad.axis(Axis::TriggerRight) >= TRIGGER,
+    }
+}
+
+/// `btn` apertado para os menus: o analógico esquerdo também vale como as
+/// setas do direcional.
+fn menu_held(pad: &Gamepad, btn: PadBtn) -> bool {
+    let (axis, sign) = match btn {
+        PadBtn::DPadLeft => (Axis::LeftX, -1),
+        PadBtn::DPadRight => (Axis::LeftX, 1),
+        PadBtn::DPadUp => (Axis::LeftY, -1),
+        PadBtn::DPadDown => (Axis::LeftY, 1),
+        _ => return pad.button(btn),
+    };
+    pad.button(btn) || padnav::stick_points(pad.axis(axis), sign)
+}
+
+const MENU_PAD_MAP: [(PadBtn, MenuNav); 12] = [
     (PadBtn::DPadUp, MenuNav::Up),
     (PadBtn::DPadDown, MenuNav::Down),
     (PadBtn::DPadLeft, MenuNav::Left),
@@ -428,6 +490,10 @@ const MENU_PAD_MAP: [(PadBtn, MenuNav); 8] = [
     (PadBtn::East, MenuNav::Back),
     (PadBtn::LeftShoulder, MenuNav::PageUp),
     (PadBtn::RightShoulder, MenuNav::PageDown),
+    (PadBtn::Start, MenuNav::Start),
+    (PadBtn::Back, MenuNav::Select),
+    (PadBtn::North, MenuNav::Y),
+    (PadBtn::West, MenuNav::X),
 ];
 
 /// A keydown's Konami step, when it has one — arrow keys for the directions,
@@ -456,7 +522,16 @@ fn konami_nav_step(nav: MenuNav) -> Option<KonamiStep> {
         MenuNav::Right => Some(KonamiStep::Right),
         MenuNav::Back => Some(KonamiStep::B),
         MenuNav::Confirm => Some(KonamiStep::A),
-        MenuNav::PageUp | MenuNav::PageDown | MenuNav::Home | MenuNav::End => None,
+        MenuNav::Start
+        | MenuNav::X
+        | MenuNav::Y
+        | MenuNav::Select
+        | MenuNav::TabPrev
+        | MenuNav::TabNext
+        | MenuNav::PageUp
+        | MenuNav::PageDown
+        | MenuNav::Home
+        | MenuNav::End => None,
     }
 }
 
@@ -540,7 +615,7 @@ impl Platform {
             video_subsystem,
             audio_subsystem,
             event_pump,
-            chord_down: false,
+            chord: padnav::Chord::default(),
             last_input_pad: false,
             game_engaged: None,
             game_order: Vec::new(),
@@ -554,12 +629,15 @@ impl Platform {
             seen_ids: Vec::new(),
             devices_pending: false,
             menu_prev: [false; MENU_PAD_MAP.len()],
+            trigger_prev: [false; 2],
             menu_pointer: None,
             debug_pointer: None,
-            pad_map: PadMap::defaults(),
+            pad_maps: std::array::from_fn(|_| PadMap::defaults()),
+            triggers_down: Vec::new(),
             konami_watch: false,
             konami_step: 0,
             scheduled_clicks: Vec::new(),
+            scheduled_keys: Vec::new(),
         };
         me.sync_gamepads();
         Ok(me)
@@ -698,9 +776,32 @@ impl Platform {
         self.scheduled_clicks.push((Instant::now() + delay, x, y));
     }
 
-    /// Dispara os cliques agendados que já venceram.
+    /// O mesmo para uma tecla, pelo nome do SDL.
+    pub fn push_synthetic_key_later(&mut self, name: &str, delay: Duration) {
+        let key = sdl3::keyboard::Keycode::from_name(name);
+        self.scheduled_keys
+            .extend(key.map(|k| (Instant::now() + delay, k)));
+    }
+
+    /// Dispara os cliques e as teclas agendados que já venceram.
     fn fire_due_clicks(&mut self) {
         let now = Instant::now();
+        for (at, k) in &self.scheduled_keys {
+            if *at <= now {
+                let ev = Event::KeyDown {
+                    timestamp: 0,
+                    window_id: 0,
+                    keycode: Some(*k),
+                    scancode: Some(sdl3::keyboard::Scancode::Unknown),
+                    keymod: sdl3::keyboard::Mod::empty(),
+                    repeat: false,
+                    which: 0,
+                    raw: 0,
+                };
+                let _ = self.sdl.event().expect("event subsystem").push_event(ev);
+            }
+        }
+        self.scheduled_keys.retain(|(at, _)| *at > now);
         let due: Vec<_> = self
             .scheduled_clicks
             .iter()
@@ -736,8 +837,31 @@ impl Platform {
     pub fn prime_menu_edges(&mut self) {
         let pad = self.gamepads.first().map(|(_, p)| p);
         for (i, (btn, _)) in MENU_PAD_MAP.iter().enumerate() {
-            self.menu_prev[i] = pad.is_some_and(|p| p.button(*btn));
+            self.menu_prev[i] = pad.is_some_and(|p| menu_held(p, *btn));
         }
+    }
+
+    /// Os apertos novos do controle desde a última chamada, para os menus
+    /// abertos por cima do jogo — o [`Platform::poll`] do jogo só entrega o
+    /// estado dos botões.
+    pub fn pad_nav(&mut self) -> Vec<MenuNav> {
+        let pad = self.gamepads.first().map(|(_, p)| p);
+        let mut out = Vec::new();
+        for (i, (btn, nav)) in MENU_PAD_MAP.iter().enumerate() {
+            let down = pad.is_some_and(|p| menu_held(p, *btn));
+            if down && !self.menu_prev[i] {
+                out.push(*nav);
+            }
+            self.menu_prev[i] = down;
+        }
+        out
+    }
+
+    /// Nenhum botão de menu está apertado. O analógico não conta: inclinado
+    /// na volta ao jogo, ele não pode segurar os botões.
+    pub fn pad_released(&self) -> bool {
+        let pad = self.gamepads.first().map(|(_, p)| p);
+        !pad.is_some_and(|p| MENU_PAD_MAP.iter().any(|(btn, _)| p.button(*btn)))
     }
 
     /// A janela está minimizada/escondida: ninguém vê o que se desenha.
@@ -830,8 +954,27 @@ impl Platform {
                         out.captured_key = Some(k.name());
                     }
                 }
-                Event::GamepadButtonDown { button, .. } if mode == MenuMode::CaptureKey => {
-                    out.captured_pad = Some(button);
+                Event::GamepadButtonDown { button, which, .. } if mode == MenuMode::CaptureKey => {
+                    out.captured_pad = Some(PadInput::Button(button));
+                    out.captured_pad_port = self.gamepads.iter().position(|(id, _)| *id == which);
+                }
+                Event::GamepadAxisMotion {
+                    which, axis, value, ..
+                } if matches!(axis, Axis::TriggerLeft | Axis::TriggerRight) => {
+                    let key = (which, axis);
+                    let was = self.triggers_down.contains(&key);
+                    self.triggers_down.retain(|k| *k != key);
+                    if value >= TRIGGER {
+                        self.triggers_down.push(key);
+                    }
+                    if value >= TRIGGER && !was && mode == MenuMode::CaptureKey {
+                        out.captured_pad = Some(match axis {
+                            Axis::TriggerLeft => PadInput::LeftTrigger,
+                            _ => PadInput::RightTrigger,
+                        });
+                        out.captured_pad_port =
+                            self.gamepads.iter().position(|(id, _)| *id == which);
+                    }
                 }
                 // Nav mode normally ignores the keyboard entirely (no
                 // keyboard shortcuts) — the one exception is the Konami
@@ -858,7 +1001,7 @@ impl Platform {
         // Gamepad: rising edges only.
         let pad = self.gamepads.first().map(|(_, pad)| pad);
         for (i, (btn, nav)) in MENU_PAD_MAP.iter().enumerate() {
-            let down = pad.map(|p| p.button(*btn)).unwrap_or(false);
+            let down = pad.is_some_and(|p| menu_held(p, *btn));
             if down && !self.menu_prev[i] {
                 // The pad's Konami steps ride the same buttons the menus use:
                 // the d-pad is inert on the idle screen, but the closing B/A
@@ -891,6 +1034,17 @@ impl Platform {
             if down {
                 self.last_activity = Instant::now();
             }
+        }
+        let axes = [
+            (sdl3::gamepad::Axis::TriggerLeft, MenuNav::TabPrev),
+            (sdl3::gamepad::Axis::TriggerRight, MenuNav::TabNext),
+        ];
+        for ((axis, nav), prev) in axes.into_iter().zip(&mut self.trigger_prev) {
+            let down = pad.is_some_and(|p| p.axis(axis) >= TRIGGER);
+            if down && !*prev {
+                out.nav.push(nav);
+            }
+            *prev = down;
         }
         // A posição do cursor é estado contínuo (o hover da estante lê a
         // cada frame), não evento — e o override headless tem precedência.
@@ -926,8 +1080,7 @@ impl Platform {
     /// shift/keycode mapping), Backspace, Return (commit), Escape (cancel),
     /// a click (to hit "Salvar"/"Cancelar" or click away) and the field
     /// copy/paste shortcuts (⌘C/⌘V on macOS, Ctrl elsewhere — the one
-    /// thing TextInput events don't carry, and what makes the RA token
-    /// pasteable straight from the browser). Nothing else is read —
+    /// thing TextInput events don't carry). Nothing else is read —
     /// gameplay input stays untouched while a note is open.
     pub fn poll_text_entry(&mut self) -> TextEntryInput {
         use sdl3::keyboard::{Keycode, Mod};
@@ -1002,6 +1155,9 @@ impl Platform {
             }
         }
         self.refresh_gamepads_if_changed();
+        out.pad = self.pad_nav();
+        out.commit |= out.pad.contains(&MenuNav::Start);
+        out.cancel |= out.pad.contains(&MenuNav::Back);
         out
     }
 
@@ -1107,24 +1263,74 @@ impl Platform {
         }
         self.refresh_gamepads_if_changed();
         self.sample_gamepads(input);
-        // Acorde Select+Start (qualquer pad): abre/fecha o livro de pausa sem
-        // tocar na tela — o jogo é dono de todos os botões, então o menu só
-        // abre com um acorde. Só a borda de subida conta.
-        let chord = self
-            .gamepads
-            .iter()
-            .any(|(_, p)| p.button(PadBtn::Back) && p.button(PadBtn::Start));
-        if chord && !self.chord_down {
-            out.push(UiEvent::TogglePause);
+        // Select+Start segurados no mesmo controle abrem o Menu do jogo. O
+        // jogo não vê os dois botões enquanto o acorde dura.
+        let held = |p: &Gamepad| (p.button(PadBtn::Back), p.button(PadBtn::Start));
+        let pads = || self.gamepads.iter().map(|(_, p)| held(p));
+        let (both, any) = (pads().any(|(a, b)| a && b), pads().any(|(a, b)| a || b));
+        let chord = self.chord.update(both, any, Instant::now());
+        if chord.fire {
+            out.push(UiEvent::OpenGameMenu);
         }
-        self.chord_down = chord;
+        if chord.swallow {
+            for port in 0..MAX_PORTS {
+                input.set_pad(port, PadButton::Select, false);
+                input.set_pad(port, PadButton::Start, false);
+            }
+        }
         out
     }
 
-    /// Swap the gamepad PS1-button layout (settings screen); takes effect on
-    /// the next `poll`.
-    pub fn set_pad_map(&mut self, map: PadMap) {
-        self.pad_map = map;
+    /// Troca o mapa do controle de uma entrada; vale do próximo `poll` em
+    /// diante.
+    pub fn set_pad_map(&mut self, port: usize, map: PadMap) {
+        if let Some(m) = self.pad_maps.get_mut(port) {
+            *m = map;
+        }
+    }
+
+    /// Os controles ligados agora, na ordem das entradas.
+    pub fn gamepad_slots(&self) -> Vec<GamepadInfo> {
+        use sdl3::gamepad::GamepadType as T;
+        let info = |(_, pad): &(JoystickId, Gamepad)| GamepadInfo {
+            family: match pad.r#type() {
+                T::Xbox360 | T::XboxOne => PadFamily::Xbox,
+                T::PS3 | T::PS4 | T::PS5 => PadFamily::PlayStation,
+                T::NintendoSwitchPro
+                | T::NintendoSwitchJoyconLeft
+                | T::NintendoSwitchJoyconRight
+                | T::NintendoSwitchJoyconPair => PadFamily::Nintendo,
+                _ => PadFamily::Generic,
+            },
+        };
+        self.gamepads.iter().take(MAX_PORTS).map(info).collect()
+    }
+
+    /// Se o controle da entrada `port` está com `input` apertado agora.
+    pub fn pad_input_held(&self, port: usize, input: PadInput) -> bool {
+        let pad = self.gamepads.get(port);
+        pad.is_some_and(|(_, pad)| pad_held(pad, input))
+    }
+
+    /// Os botões do console apertados agora, lidos direto dos aparelhos:
+    /// `[0]` o teclado, `[1 + n]` o controle da entrada `n` — o teste ao vivo
+    /// da tela de controles.
+    pub fn live_buttons(&self, keymap: &KeyMap) -> [[bool; 14]; 1 + MAX_PORTS] {
+        use sdl3::keyboard::Scancode;
+        let mut out = [[false; 14]; 1 + MAX_PORTS];
+        let keys = self.event_pump.keyboard_state();
+        for &(key, b) in keymap.pairs() {
+            // SAFETY: `SDL_GetScancodeFromKey` aceita o modstate nulo.
+            if let Some(code) = unsafe { Scancode::from_keycode(key, std::ptr::null_mut()) } {
+                out[0][b as usize] |= keys.is_scancode_pressed(code);
+            }
+        }
+        for (port, (_, pad)) in self.gamepads.iter().take(MAX_PORTS).enumerate() {
+            for &(input, b) in self.pad_maps[port].pairs() {
+                out[1 + port][b as usize] |= pad_held(pad, input);
+            }
+        }
+        out
     }
 
     /// Turn the Konami code watcher on/off (the app's idle screen turns it on
@@ -1137,17 +1343,15 @@ impl Platform {
 
     fn sample_gamepads(&self, input: &mut Input) {
         input.clear_pads();
-        for (port, (_, pad)) in self.gamepads.iter().enumerate() {
-            for (btn, mapped) in self.pad_map.pairs() {
-                if pad.button(*btn) {
-                    input.set_pad(port, *mapped, true);
+        for (port, (_, pad)) in self.gamepads.iter().take(MAX_PORTS).enumerate() {
+            for &(from, to) in self.pad_maps[port].pairs() {
+                if pad_held(pad, from) {
+                    input.set_pad(port, to, true);
                 }
             }
-            // DualShock: sticks sampled straight off the axes (deadzone under
-            // ~12% to absorb drift), L2/R2 are the trigger axes with a press
-            // threshold — SDL models them as axes, not buttons.
+            // Os analógicos vêm direto dos eixos, com uma zona morta de ~12%
+            // para absorver a folga.
             const DEADZONE: i32 = 4000;
-            const TRIGGER: i16 = 8192;
             let stick = |axis: Axis| -> i16 {
                 let raw = pad.axis(axis) as i32;
                 if raw.abs() < DEADZONE {
@@ -1158,12 +1362,6 @@ impl Platform {
             };
             input.set_stick(port, 0, stick(Axis::LeftX), stick(Axis::LeftY));
             input.set_stick(port, 1, stick(Axis::RightX), stick(Axis::RightY));
-            if pad.axis(Axis::TriggerLeft) >= TRIGGER {
-                input.set_pad(port, PadButton::L2, true);
-            }
-            if pad.axis(Axis::TriggerRight) >= TRIGGER {
-                input.set_pad(port, PadButton::R2, true);
-            }
         }
     }
 }
